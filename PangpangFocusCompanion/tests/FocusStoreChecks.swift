@@ -83,6 +83,56 @@ import Foundation
         longReload.startFocus(); clock = clock.addingTimeInterval(600); longReload.refreshForCurrentTime()
         longReload.resetToReady()
         assert(longReload.phase == .idle && longReload.records.last!.completed && longReload.completedFocuses == 3)
+        do {
+            longReload.startFocus()
+            let petSession = longReload.activeSessionID
+            clock += 40
+            longReload.pauseFocusFromPet()
+            assert(longReload.phase == .paused && longReload.endDate == nil && longReload.remainingText() == "09:20")
+            clock += 900
+            let pausedFromPet = fresh()
+            assert(pausedFromPet.isPaused && pausedFromPet.activeSessionID == petSession && pausedFromPet.remainingText() == "09:20")
+            pausedFromPet.togglePause()
+            assert(pausedFromPet.phase == .focus && pausedFromPet.endDate == clock.addingTimeInterval(560))
+            clock += 20
+            pausedFromPet.endCurrentSession()
+            assert(pausedFromPet.records.last?.id == petSession && pausedFromPet.records.last?.seconds == 60)
+            print("PASS: explicit pet pause persists across reload, resume preserves remaining duration, and paused time is excluded")
+        }
+        do {
+            let queue = BubbleQueue()
+            func enqueue(_ text: String, kind: BubbleKind) {
+                queue.append(BubbleMessage(text: text, actionTitle: "知道了", action: .dismiss, kind: kind))
+            }
+            enqueue("守护失败", kind: .guardFailure)
+            let visible = queue.current!.id
+            enqueue("已隐藏", kind: .guardHidden)
+            enqueue("休息结束", kind: .restCompleted)
+            enqueue("守护仍在重试", kind: .guardFailure)
+            assert(queue.current?.id == visible && queue.current?.message.text == "守护仍在重试" && queue.pendingCount == 2)
+            enqueue("专注完成", kind: .focusCompleted)
+            assert(queue.pendingCount == 2 && queue.removeCurrent(id: visible))
+            assert(!queue.removeCurrent(id: visible) && queue.current?.message.text == "休息结束")
+            assert(queue.removeCurrent(id: queue.current!.id) && queue.current?.message.text == "专注完成")
+            assert(queue.removeCurrent(id: queue.current!.id) && queue.current == nil)
+
+            func enqueueReminder(expiry: Date) {
+                queue.append(BubbleMessage(text: "呼吸提醒", actionTitle: "开始", action: .startMeditation,
+                                          kind: .meditationReminder, expiresAt: expiry))
+            }
+            enqueueReminder(expiry: clock)
+            assert(queue.current?.message.isAvailable(canStartMeditation: true, at: clock) == false)
+            queue.discardUnavailable(canStartMeditation: true, at: clock)
+            assert(queue.current == nil)
+            enqueueReminder(expiry: clock + 30)
+            enqueue("休息结束", kind: .restCompleted)
+            queue.discardUnavailable(canStartMeditation: false, at: clock)
+            assert(queue.current?.message.text == "休息结束")
+            enqueueReminder(expiry: clock + 30)
+            queue.discardUnavailable(canStartMeditation: false, at: clock)
+            assert(queue.pendingCount == 0 && queue.current?.message.text == "休息结束")
+            print("PASS: bubble queue caps at 3, updates same kinds in place, ignores stale dismissals and removes expired or blocked meditation reminders")
+        }
         // Legacy paused snapshots are not resumed or discarded on upgrade.
         let saved: [String: Any] = [
             "phase": "paused", "completedFocuses": 0, "focusCompletionDates": [],
@@ -102,13 +152,19 @@ import Foundation
         defaults.set(try JSONSerialization.data(withJSONObject: legacyFocus), forKey: "pangpang.pomodoro.snapshot")
         let pausedFocus = fresh()
         pausedFocus.resetToReady()
+        pausedFocus.endCurrentSession()
+        pausedFocus.abandonPausedFocus(confirmedSessionID: UUID())
+        assert(pausedFocus.isPausedFocus && pausedFocus.records.isEmpty)
+        pausedFocus.abandonPausedFocus(confirmedSessionID: session)
         assert(pausedFocus.records.count == 1 && pausedFocus.records[0].seconds == 100 && !pausedFocus.records[0].completed)
         defaults.set(try JSONSerialization.data(withJSONObject: legacyFocus), forKey: "pangpang.pomodoro.snapshot")
         let resumeLegacy = fresh()
         resumeLegacy.togglePause()
         assert(resumeLegacy.phase == .focus && resumeLegacy.remainingText() == "23:20")
+        resumeLegacy.abandonPausedFocus(confirmedSessionID: session)
         resumeLegacy.togglePause()
-        assert(resumeLegacy.phase == .focus, "Resumed legacy focus cannot be paused again")
+        assert(resumeLegacy.phase == .focus, "Generic toggle or a stale confirmation cannot end a resumed focus")
+        print("PASS: paused focus cannot end through generic reset, generic end or a stale confirmation; confirmed current session records elapsed time")
         let date = clock.timeIntervalSinceReferenceDate
         defaults.set(try JSONSerialization.data(withJSONObject: ["phase": "idle", "completedFocuses": 2,
             "focusCompletionDates": [date - 3000, date]]), forKey: "pangpang.pomodoro.snapshot")

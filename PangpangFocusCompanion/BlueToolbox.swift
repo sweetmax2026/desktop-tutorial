@@ -14,17 +14,16 @@ enum SettingsSection { case timing, guardApps, privacy, feedback, updates }
 struct SettingsActionStyle: ButtonStyle {
     var primary = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 15, weight: .medium)).frame(minWidth: primary ? 56 : 0)
-            .padding(.horizontal, 16).frame(height: 34)
-            .foregroundStyle(primary ? Color.white : FocusTheme.accent)
-            .background(primary ? FocusTheme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(primary ? Color.clear : FocusTheme.accent.opacity(0.55)) }
-            .opacity(configuration.isPressed ? 0.75 : 1)
+        configuration.label.font(.system(size: 13, weight: .medium))
+            .frame(minWidth: primary ? 56 : 0).padding(.horizontal, 12).frame(height: 33)
+            .modifier(StationeryButtonChrome(fill: primary ? StationeryTheme.Scene.focus.accent : StationeryTheme.card,
+                                             ink: primary ? .white : StationeryTheme.ink, pressed: configuration.isPressed))
     }
 }
 
 private struct SettingsGuardContents: View {
     @ObservedObject var store: AppBlockerStore
+    @Environment(\.notificationFocus) private var notificationFocus
     private var status: String {
         if !store.isEnabled { return "守护未开启" }
         if store.blockedApplications.isEmpty { return "已开启，等待添加 App" }
@@ -37,20 +36,23 @@ private struct SettingsGuardContents: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("开启 App 管控").font(.system(size: 15, weight: .medium))
                     Text("仅专注中生效，休息时自动放行。")
-                        .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                        .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 }
                 Spacer()
                 Toggle("开启 App 管控", isOn: Binding(get: { store.isEnabled }, set: { store.setEnabled($0) }))
-                    .labelsHidden().toggleStyle(.switch).tint(FocusTheme.accent)
+                    .labelsHidden().toggleStyle(.switch).tint(StationeryTheme.Scene.focus.accent)
                     .accessibilityIdentifier("guard.enabled")
             }
             Label(status, systemImage: "circle.fill")
-                .font(.system(size: 12)).foregroundStyle(store.isEnabled ? FocusTheme.accent : FocusTheme.secondary)
+                .font(.system(size: 12)).foregroundStyle(store.isEnabled ? StationeryTheme.Scene.focus.accent : StationeryTheme.secondary)
                 .padding(.top, 22)
+            if let notificationFocus {
+                NotificationFocusSettings(automation: notificationFocus).padding(.top, 18)
+            }
             Divider().padding(.top, 28).padding(.bottom, 20)
             HStack {
                 Text("管控 App").font(.system(size: 15, weight: .semibold))
-                Text("\(store.blockedApplications.count) 个 App").font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                Text("\(store.blockedApplications.count) 个 App").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 Spacer()
                 Button { store.chooseApplications() } label: { Label("添加 App", systemImage: "plus") }
                     .buttonStyle(SettingsActionStyle()).accessibilityIdentifier("guard.add")
@@ -59,9 +61,9 @@ private struct SettingsGuardContents: View {
                 VStack(spacing: 0) {
                     if store.blockedApplications.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: "app.badge.checkmark").font(.system(size: 26)).foregroundStyle(FocusTheme.accent)
+                            Image(systemName: "app.badge.checkmark").font(.system(size: 26)).foregroundStyle(StationeryTheme.Scene.focus.accent)
                             Text("还没有添加 App").font(.system(size: 14, weight: .medium))
-                            Text("添加容易分心的 App，专注时会暂时隐藏。").font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                            Text("添加容易分心的 App，专注时会暂时隐藏。").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                         }.frame(maxWidth: .infinity).padding(.top, 36)
                     } else {
                         ForEach(store.blockedApplications) { application in
@@ -74,7 +76,7 @@ private struct SettingsGuardContents: View {
                                 Button { store.remove(application) } label: {
                                     Image(systemName: "minus").font(.system(size: 13, weight: .medium))
                                         .frame(width: 28, height: 28)
-                                        .background(FocusTheme.secondary.opacity(0.08), in: Circle())
+                                        .background(StationeryTheme.secondary.opacity(0.08), in: Circle())
                                         .frame(width: 36, height: 36).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityLabel("移除 \(application.name)")
                                     .help("仅移出管控列表，不会删除 App")
@@ -85,19 +87,8 @@ private struct SettingsGuardContents: View {
                 }.frame(maxWidth: .infinity)
             }.padding(.top, 12)
             Label("只隐藏 App，不会退出或删除数据。", systemImage: "info.circle")
-                .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary).padding(.top, 16)
+                .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary).padding(.top, 16)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-enum FocusTheme {
-    static let ink = Color(red: 0.15, green: 0.17, blue: 0.21)
-    static let secondary = Color(red: 0.36, green: 0.40, blue: 0.48)
-    static let accent = Color(red: 0.40, green: 0.53, blue: 0.97)
-    static let shelf = Color(red: 0.91, green: 0.94, blue: 1)
-    static var background: some View {
-        LinearGradient(colors: [Color(red: 0.91, green: 0.96, blue: 1), .white,
-            Color(red: 0.98, green: 0.96, blue: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
@@ -107,7 +98,7 @@ struct FocusSettingsButton: View {
         Button(action: onOpen) {
             Label("设置", systemImage: "gearshape")
                 .font(.system(size: 15, weight: .medium)).frame(height: 36)
-        }.buttonStyle(.plain).foregroundStyle(FocusTheme.secondary)
+        }.buttonStyle(.plain).foregroundStyle(StationeryTheme.secondary)
             .accessibilityIdentifier("focus.settings")
     }
 }
@@ -136,7 +127,7 @@ struct FocusSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: onClose) { Label(returnTitle, systemImage: "chevron.left") }
                     .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(FocusTheme.secondary).accessibilityIdentifier("settings.back")
+                    .foregroundStyle(StationeryTheme.secondary).accessibilityIdentifier("settings.back")
                     .padding(.horizontal, 16).frame(height: 36).padding(.bottom, 22)
                 navigation("计时与显示", icon: "clock", value: .timing, id: "settings.timing")
                 navigation("专注守护", icon: "checkmark.shield", value: .guardApps, id: "settings.guard")
@@ -149,12 +140,13 @@ struct FocusSettingsView: View {
                     .padding(.top, 6)
                 Spacer()
                 HStack(spacing: 10) {
-                    FocusCat(size: 30).accessibilityHidden(true)
-                    Text(AppBrand.wordmark).font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                    StationeryCat(name: "avatar").frame(width: 33, height: 33)
+                    Text(AppBrand.wordmark).font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 }.padding(.horizontal, 16)
             }.padding(.horizontal, 16).padding(.top, 44).padding(.bottom, 24)
                 .frame(width: 216).frame(maxHeight: .infinity)
-                .background(FocusTheme.accent.opacity(0.025))
+                .background { StationeryPaper(scene: .focus) }
+                .overlay(alignment: .trailing) { Rectangle().fill(StationeryTheme.annotation.opacity(0.35)).frame(width: 1) }
             VStack(alignment: .leading, spacing: 0) {
                 Text("设置").font(.system(size: 20, weight: .semibold)).padding(.bottom, 26)
                 if section == .timing { timingContents }
@@ -165,7 +157,8 @@ struct FocusSettingsView: View {
             }.padding(.horizontal, 36).padding(.top, 48).padding(.bottom, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(FocusTheme.background).foregroundStyle(FocusTheme.ink).ignoresSafeArea()
+            .background { StationeryPaper(scene: .idle) }.foregroundStyle(StationeryTheme.ink)
+            .tint(StationeryTheme.Scene.focus.accent).ignoresSafeArea()
             .onChange(of: store.showsMiniCard) { miniCard = $0 }
             .onChange(of: store.showsFloatingEntry) { floatingEntry = $0 }
     }
@@ -173,9 +166,10 @@ struct FocusSettingsView: View {
         Button { section = value } label: {
             Label(title, systemImage: icon).font(.system(size: 14, weight: .medium))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).frame(height: 42)
-                .foregroundStyle(section == value ? FocusTheme.accent : FocusTheme.secondary)
-                .background(section == value ? FocusTheme.accent.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
+        }.buttonStyle(StationeryButtonStyle(fill: section == value ? StationeryTheme.Scene.focus.paper : StationeryTheme.card,
+                                             ink: section == value ? StationeryTheme.Scene.focus.accent : StationeryTheme.secondary,
+                                             radius: StationeryTheme.mediumRadius))
+            .accessibilityIdentifier(id)
             .accessibilityAddTraits(section == value ? .isSelected : [])
     }
     private var timingContents: some View {
@@ -197,11 +191,11 @@ struct FocusSettingsView: View {
             }
             Spacer(minLength: 14)
             HStack(spacing: 12) {
-                Text("新设置用于下一阶段，当前计时不变。").font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
+                Text("新设置用于下一阶段，当前计时不变。").font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button("恢复默认") { draft = FocusSettings(); miniCard = true; floatingEntry = false }
-                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(FocusTheme.accent).fixedSize()
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(StationeryTheme.Scene.focus.accent).fixedSize()
                 Button("保存") {
                     store.updateSettings(draft)
                     store.showsMiniCard = miniCard
@@ -214,14 +208,14 @@ struct FocusSettingsView: View {
     private func description(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.system(size: 15, weight: .medium))
-            Text(detail).font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+            Text(detail).font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
         }
     }
     private func visibilityRow(_ title: String, detail: String, value: Binding<Bool>, id: String) -> some View {
         HStack {
             description(title, detail: detail)
             Spacer()
-            Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).tint(FocusTheme.accent)
+            Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).tint(StationeryTheme.Scene.focus.accent)
                 .accessibilityLabel(title).accessibilityIdentifier(id)
         }.frame(height: 56)
     }
@@ -236,7 +230,7 @@ struct FocusSettingsView: View {
                     .font(.system(size: 14)).accessibilityLabel(title)
                 Stepper(title, value: value, in: range).labelsHidden().frame(width: 18)
             }.padding(.horizontal, 7).frame(width: 94, height: 32)
-                .background(FocusTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .modifier(StationeryFrame(radius: StationeryTheme.smallRadius, depth: 0))
             Text(unit).font(.system(size: 13)).frame(width: 42, alignment: .trailing)
         }.frame(height: 56)
     }
@@ -263,30 +257,29 @@ private struct SettingsFeedbackContents: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("意见反馈").font(.system(size: 16, weight: .semibold))
                 Text("告诉我哪里不好用，或你希望增加什么。请勿填写密码或其他敏感信息。")
-                    .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 Picker("反馈类型", selection: $draft.category) {
                     ForEach(["使用问题", "功能建议", "其他"], id: \.self) { Text($0) }
                 }.accessibilityIdentifier("feedback.category")
                 TextEditor(text: $draft.content).font(.system(size: 13))
                     .frame(minHeight: 120, maxHeight: 160)
-                    .padding(6).background(.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FocusTheme.secondary.opacity(0.16)))
+                    .padding(6).modifier(StationeryFrame(radius: StationeryTheme.smallRadius, depth: 0))
                     .accessibilityLabel("反馈内容").accessibilityIdentifier("feedback.content")
                 Text("\(draft.content.unicodeScalars.count)/2000字").font(.system(size: 11))
-                    .foregroundStyle(draft.content.unicodeScalars.count > 2000 ? .red : FocusTheme.secondary)
+                    .foregroundStyle(draft.content.unicodeScalars.count > 2000 ? .red : StationeryTheme.secondary)
                 TextField("联系方式（选填，最多200字）", text: $draft.contact)
                     .textFieldStyle(.roundedBorder).accessibilityIdentifier("feedback.contact")
                 Toggle("附上应用和macOS版本，帮助排查", isOn: $draft.includesVersion)
                     .font(.system(size: 12)).accessibilityIdentifier("feedback.includeVersion")
                 if draft.includesVersion {
                     Text("将附上：Pang 大师 \(SupportDisplay.version)，macOS \(SupportDisplay.system)")
-                        .font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
+                        .font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
                 }
                 Text("仅提交以上内容，不会附带任务、专注记录、心情内容或日志。反馈在服务端保留180天，可在反馈中注明查阅或删除请求及原反馈编号。")
-                    .font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
                 if configuration.feedbackURL == nil {
                     Text("反馈服务正在准备中，暂未开放在线提交。你可以先复制并保留内容。")
-                        .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                        .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 }
                 HStack(spacing: 12) {
                     Button(submitting ? "正在提交…" : "提交反馈") {
@@ -327,13 +320,13 @@ private struct SettingsUpdatesContents: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("版本与更新").font(.system(size: 16, weight: .semibold))
             Text("当前版本：" + SupportDisplay.version).font(.system(size: 14))
-            Text("关闭窗口后仍会计时，可从 Dock、菜单栏或 Control + Option + P 再次打开。真正退出应用后，专注截止时间会保留，重开时恢复或结算；退出期间不会发出专注完成提醒。进行中的1分钟冥想在退出后中断。")
-                .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+            Text("关闭窗口后仍会计时，可从 Dock、菜单栏或 Control + Option + P 再次打开。真正退出应用后，专注截止时间会保留，重开时恢复或结算；退出期间不会发出专注完成提醒。进行中的呼吸练习在退出后中断。")
+                .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
             Text("发布后的更新提醒、下载与安装由Mac App Store提供。你可以在App Store设置中开启自动更新。")
-                .font(.system(size: 13)).foregroundStyle(FocusTheme.secondary)
+                .font(.system(size: 13)).foregroundStyle(StationeryTheme.secondary)
             if configuration.productURL == nil {
                 Text("应用上架后，这里将直达产品页；目前可以打开App Store。")
-                    .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
             }
             Button(configuration.productURL == nil ? "打开App Store" : "前往App Store更新") {
                 if let url = configuration.productURL {
@@ -389,32 +382,32 @@ private struct SettingsPrivacyContents: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("隐私与数据").font(.system(size: 16, weight: .semibold))
                 Text("任务、记录和设置保存在这台Mac。应用不上传这些数据，也不包含广告或第三方分析服务。")
-                    .font(.system(size: 13)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 13)).foregroundStyle(StationeryTheme.secondary)
                 Text("在线反馈开放后，点击提交会将你填写的内容发送到反馈服务，详见政策。")
-                    .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 Button("阅读隐私政策") { showsPolicy = true }
                     .accessibilityIdentifier("privacy.policy")
                 Divider()
                 Text("管理本机数据").font(.system(size: 15, weight: .semibold))
                 Text("记录不会按条数自动删除。下面的操作需要再次确认，确认后无法在应用内撤销；其他设置保持不变。")
-                    .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 if !deletionAllowed {
                     Text("请先结束当前计时或冥想，再删除数据。")
-                        .font(.system(size: 12)).foregroundStyle(FocusTheme.accent)
+                        .font(.system(size: 12)).foregroundStyle(StationeryTheme.Scene.focus.accent)
                         .accessibilityIdentifier("privacy.deletionBlocked")
                 }
                 ForEach(PrivacyDeletion.allCases) { action in
                     VStack(alignment: .leading, spacing: 5) {
                         Button(action.title) { pendingDeletion = action }.foregroundStyle(.red)
                             .disabled(!deletionAllowed).accessibilityIdentifier("privacy.delete.\(action.rawValue)")
-                        Text(action.detail).font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
+                        Text(action.detail).font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
                     }
                 }
                 if !feedback.isEmpty {
                     Text(feedback).font(.system(size: 12)).accessibilityIdentifier("privacy.feedback")
                 }
                 Text("应用内删除不会清除系统通知、系统日志或已有的系统备份。")
-                    .font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
+                    .font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
         }
         .alert(item: $pendingDeletion) { action in

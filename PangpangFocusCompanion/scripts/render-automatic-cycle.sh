@@ -12,8 +12,13 @@ sources=("${(@)sources:#*/PangpangDesktopPet.swift}")
   -framework AppKit -framework SwiftUI "${sources[@]}" "${project_dir}/tests/AutomaticCycleRender.swift" \
   -o "${contents}/MacOS/Render"
 cp "${project_dir}"/Resources/*.png "${contents}/Resources/"
+cp -R "${project_dir}/Resources/NotificationFocus" "${contents}/Resources/"
+cp -R "${project_dir}/Resources/StationeryCats" "${contents}/Resources/"
+if [[ -d "${project_dir}/Resources/StationeryMoods" ]]; then
+  cp -R "${project_dir}/Resources/StationeryMoods" "${contents}/Resources/"
+fi
 cp "${project_dir}/tests/FlowPreview-Info.plist" "${contents}/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable Render' "${contents}/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.tiantian.pangpang.cycle-render' "${contents}/Info.plist"
 codesign --force --sign - "${contents:h}"
-"${contents}/MacOS/Render" "${project_dir}/design/automatic-cycle-toggle-2026-11-04"
+"${contents}/MacOS/Render" "${1:-${project_dir}/design/automatic-cycle-toggle-2026-11-04}"

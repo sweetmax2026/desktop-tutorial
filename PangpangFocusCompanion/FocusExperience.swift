@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreText
 
 struct FocusCat: View {
     var size: CGFloat = 48
@@ -10,30 +9,6 @@ struct FocusCat: View {
                 Image(nsImage: image).resizable().scaledToFit()
             } else { Image(systemName: "cat.fill").resizable().scaledToFit() }
         }.frame(width: size, height: size)
-    }
-}
-
-struct CompactFocusCard: View {
-    @ObservedObject var store: PomodoroStore
-    let onOpen: () -> Void
-    let onHide: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            Button(action: onOpen) {
-                HStack(spacing: 12) {
-                    FocusCat(size: 34)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(store.phaseTitle).font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
-                        Text(store.remainingText() ?? (store.phase == .completed ? "查看收获" : "准备下一轮"))
-                            .font(.system(size: 21, weight: .semibold, design: .rounded)).monospacedDigit()
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(.plain).help("打开专注").accessibilityIdentifier("mini.open")
-            Button(action: onHide) {
-                Image(systemName: "xmark").font(.system(size: 11)).frame(width: 28, height: 32)
-            }.buttonStyle(.plain).foregroundStyle(FocusTheme.secondary).help("本轮收起计时卡")
-        }.padding(18).frame(width: 264, height: 92)
-            .background(Color(red: 0.96, green: 0.98, blue: 1), in: RoundedRectangle(cornerRadius: 22))
     }
 }
 
@@ -51,807 +26,778 @@ struct FocusExperienceView: View {
     }
 }
 
+struct CompactFocusCard: View {
+    @ObservedObject var store: PomodoroStore
+    let onOpen: () -> Void
+    let onHide: () -> Void
+
+    var body: some View {
+        let scene = StationeryTheme.Scene(phase: store.phase, isRestSession: store.isRestSession)
+        HStack(spacing: 10) {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    StationeryCat(name: "avatar").frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.phaseTitle).font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(StationeryTheme.secondary).lineLimit(1)
+                        if let remaining = store.remainingText() {
+                            StationeryTimer(text: remaining, size: 24).foregroundStyle(scene.accent)
+                        } else {
+                            Text(store.phase == .completed ? "查看收获" : "准备下一轮")
+                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(scene.accent)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help("打开专注").accessibilityIdentifier("mini.open")
+            Button(action: onHide) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
+            }.buttonStyle(StationeryButtonStyle())
+                .help("本轮收起计时卡").accessibilityLabel("收起计时卡").accessibilityIdentifier("mini.close")
+        }
+        .padding(.horizontal, 13)
+        .frame(width: 252, height: 80)
+        .background { StationeryPaper(scene: scene).clipShape(RoundedRectangle(cornerRadius: StationeryTheme.largeRadius)) }
+        .modifier(StationeryFrame(radius: StationeryTheme.largeRadius))
+        .frame(width: 264, height: 92)
+    }
+}
+
 struct FocusFlowScreen: View {
     @ObservedObject var store: PomodoroStore
     @ObservedObject var appBlocker: AppBlockerStore
     let onTool: (ToolboxTool) -> Void
     let onHistory: () -> Void
     var editLatestNote = false
-    let entryDuration: TimeInterval
+    var entryDuration: TimeInterval = 0.35
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsSettings = false
     @State private var showsNote = false
     @State private var note = ""
     @State private var noteRecordID: UUID?
-    @State private var rewardLanded = false
     @State private var showsAbandonedFeedback = false
-    @State private var focusProgress: Double
-    private var running: Bool { store.phase == .focus }
-    private var completed: Bool { store.phase == .completed }
-    private var ready: Bool { !running && !completed && !store.isRestSession && !store.isPaused }
 
-    @MainActor
-    init(store: PomodoroStore, appBlocker: AppBlockerStore,
-         onTool: @escaping (ToolboxTool) -> Void, onHistory: @escaping () -> Void,
-         editLatestNote: Bool = false, entryDuration: TimeInterval = 0.35) {
-        self.store = store; self.appBlocker = appBlocker
-        self.onTool = onTool; self.onHistory = onHistory
-        self.editLatestNote = editLatestNote; self.entryDuration = entryDuration
-        _focusProgress = State(initialValue: store.phase == .focus ? 1 : 0)
+    private var scene: StationeryTheme.Scene {
+        .init(phase: store.phase, isRestSession: store.isRestSession)
+    }
+
+    private var timerText: String {
+        if scene == .done { return "+\(Int((store.completionRecord?.seconds ?? 0) / 60))m" }
+        return store.remainingText() ?? store.configuredFocusText
     }
 
     var body: some View {
         Group {
             if showsSettings {
                 FocusSettingsView(store: store, appBlocker: appBlocker) { showsSettings = false }
-            } else if ready || running {
-                preparationAndFocus
             } else {
-                GeometryReader { geometry in
-                    ZStack {
-                        if store.isRestSession { runningBackground.opacity(0.22).background(.white) }
-                        else { FocusTheme.background }
-                        if store.isPaused { header }
-                        if completed {
-                            completionContents
-                                .position(x: geometry.size.width / 2, y: geometry.size.height * 0.46)
-                        } else if store.isPaused {
-                            legacyContents
-                                .position(x: geometry.size.width / 2, y: geometry.size.height * 0.46)
-                        } else if store.isRestSession {
-                            restContents
-                                .position(x: geometry.size.width / 2, y: geometry.size.height * 0.47)
-                        }
-                        if store.isRestSession {
-                            wellbeingActions
-                                .position(x: geometry.size.width / 2, y: geometry.size.height - 108)
-                        }
-                        if !running {
-                            footer
-                            FocusCat(size: 160, asset: store.isRestSession ? "pangpang-rest-peek-v1" : "pangpang-home-peek-v1")
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                .padding(.trailing, 28).padding(.bottom, 2)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }.foregroundStyle(FocusTheme.ink)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                }.ignoresSafeArea()
+                flow
             }
         }
-        .onAppear {
-            if editLatestNote { openNote() }
-        }
-        .onChange(of: store.phase) { phase in
-            if phase == .focus {
-                showsSettings = false; showsNote = false; showsAbandonedFeedback = false
-                withAnimation(reduceMotion ? nil : .easeOut(duration: entryDuration)) { focusProgress = 1 }
-            } else {
-                var transaction = Transaction(); transaction.disablesAnimations = true
-                withTransaction(transaction) { focusProgress = 0 }
+        .onAppear { if editLatestNote { openNote() } }
+        .onChange(of: store.phase) { _ in
+            showsNote = false
+            if store.phase == .focus {
+                showsSettings = false
+                showsAbandonedFeedback = false
             }
         }
-        .task(id: store.completionRecordID) {
-            guard completed else { return }
-            rewardLanded = reduceMotion
-            if !reduceMotion {
-                try? await Task.sleep(nanoseconds: 80_000_000)
-                guard !Task.isCancelled, completed else { return }
-                withAnimation(.spring(response: 0.65, dampingFraction: 0.55)) { rewardLanded = true }
-            }
-        }
-        .onChange(of: store.lastAbandonedRecordID) { id in showsAbandonedFeedback = id != nil }
         .task(id: store.lastAbandonedRecordID) {
-            guard store.lastAbandonedRecordID != nil else { return }
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            if !Task.isCancelled { showsAbandonedFeedback = false }
+            showsAbandonedFeedback = store.lastAbandonedRecordID != nil && store.phase == .idle
+            guard showsAbandonedFeedback else { return }
+            do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+            showsAbandonedFeedback = false
         }
     }
 
-    /// One persistent timer moves between ready and focus; its identity, glyphs
-    /// and live countdown survive the transition. Model time starts immediately.
-    private var preparationAndFocus: some View {
+    private var flow: some View {
         GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = geometry.size.height
-            let scale = min(width / 800, height / 600)
-            let progress = min(1, max(0, focusProgress))
-            ZStack {
-                FocusReadySurface(store: store, onSettings: { showsSettings = true },
-                    onHistory: onHistory, onTool: onTool,
-                    feedback: showsAbandonedFeedback ? store.lastAbandonedRecord.map { "本轮已结束，\(elapsed($0.seconds))已记录" } : nil,
-                    controlsOpacity: 1 - progress, controlsFadeDuration: reduceMotion ? 0 : entryDuration * 0.45)
-                    .allowsHitTesting(ready).accessibilityHidden(!ready)
-                runningBackground.overlay(Color.black.opacity(0.25))
-                    .frame(width: width, height: height).clipped()
-                    .opacity(progress).allowsHitTesting(false)
-                Color.clear.modifier(AnimatedTimerInk(
-                    text: running ? (store.remainingText() ?? store.configuredFocusText) : store.configuredFocusText,
-                    scale: scale, compactDigits: store.focusTimerUsesCompactDigits, lightInk: progress))
-                    .frame(width: 400 * scale, height: 220 * scale)
-                    .position(x: width * (0.2775 + 0.2225 * progress), y: height * (0.377 + 0.113 * progress))
-                    .allowsHitTesting(false)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(running ? "剩余专注时间" : "专注时长")
-                    .accessibilityValue(running ? (store.remainingText() ?? store.configuredFocusText) : store.configuredFocusText)
-                    .accessibilityIdentifier(running ? "focus.countdown" : "focus.duration")
-                if running {
-                    HStack(spacing: 12) {
-                        HoldToAbandon(action: store.endCurrentSession)
-                            .frame(width: 210, height: 48)
-                        AutomaticCycleToggle(store: store, lightInk: true)
-                    }.zIndex(20)
-                        .position(x: width / 2, y: height - 52)
-                        .opacity(progress)
-                        .animation(reduceMotion ? nil : .easeOut(duration: entryDuration * 0.35).delay(entryDuration * 0.65), value: focusProgress)
+            let width = min(geometry.size.width - 80, 950)
+            let heroHeight = min(geometry.size.height - 232, 450)
+            VStack(spacing: 0) {
+                header
+                Spacer(minLength: 0)
+                HStack(spacing: 32) {
+                    VStack(alignment: .leading, spacing: 13) {
+                        StationeryTimer(text: timerText, size: width > 810 ? 90 : 76)
+                            .foregroundStyle(scene.accent)
+                            .accessibilityLabel(timerLabel)
+                            .accessibilityValue(scene == .done ? timerText.replacingOccurrences(of: "m", with: " 分钟") : timerText)
+                            .accessibilityIdentifier(scene == .done ? "focus.reward" : (store.hasActiveSession ? "focus.countdown" : "focus.duration"))
+                        phaseControls.frame(minHeight: 141, alignment: .topLeading)
+                    }
+                    .frame(width: (width - 32) * 0.51, alignment: .leading)
+                    illustration
                 }
-            }.frame(width: width, height: height).clipped()
-        }.ignoresSafeArea()
+                .frame(height: heroHeight)
+                .zIndex(1)
+                Spacer(minLength: 0)
+                footer
+            }
+            .foregroundStyle(StationeryTheme.ink)
+            .frame(width: width)
+            .padding(.top, 46)
+            .padding(.bottom, 26)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            ZStack {
+                StationeryPaper(scene: scene).id(scene).transition(.opacity)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: entryDuration), value: scene)
+            .ignoresSafeArea()
+        }
+        .ignoresSafeArea()
+    }
+
+    private var timerLabel: String {
+        if store.isPaused { return "暂停时剩余时间" }
+        switch scene {
+        case .idle: return "专注时长"
+        case .focus: return "剩余专注时间"
+        case .done: return "本轮专注时长"
+        case .rest: return "剩余休息时间"
+        }
     }
 
     private var header: some View {
-        VStack {
-            HStack(spacing: 20) {
-                Text(AppBrand.wordmark).font(.system(size: 24, weight: .bold, design: .rounded)).foregroundStyle(FocusTheme.ink)
-                Spacer()
-                Button { showsSettings = true } label: {
-                    Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 36, height: 36)
-                }.buttonStyle(.plain).help("设置").accessibilityLabel("设置").accessibilityIdentifier("focus.settings")
-                Button(action: onHistory) {
-                    Image(systemName: "chart.bar").font(.system(size: 19)).frame(width: 36, height: 36)
-                }.buttonStyle(.plain).help("数据统计").accessibilityLabel("数据统计").accessibilityIdentifier("focus.statistics")
-            }.foregroundStyle(FocusTheme.secondary).padding(.horizontal, 32).padding(.top, 42)
+        HStack(spacing: 10) {
+            Text(AppBrand.wordmark).font(.system(size: 15, weight: .semibold))
+            Text("·").foregroundStyle(StationeryTheme.annotation)
+            Text(store.phase == .idle ? "准备专注" : store.phaseTitle)
+                .font(.system(size: 14, weight: .medium)).foregroundStyle(scene.accent)
             Spacer()
+            Label(appBlocker.headerStatusText, systemImage: appBlocker.isEnabled ? "checkmark.shield" : "shield")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(appBlocker.isBlockingNow ? scene.accent : StationeryTheme.secondary)
+                .accessibilityIdentifier("focus.guardStatus")
         }
+        .padding(.bottom, 14)
+        .overlay(alignment: .bottom) { Rectangle().fill(StationeryTheme.annotation.opacity(0.24)).frame(height: 1) }
     }
 
-    private var restContents: some View {
-        VStack(spacing: 0) {
-            Text("休息中").font(.system(size: 15, weight: .medium))
-                .foregroundStyle(FocusTheme.secondary).padding(.bottom, 16)
-            countdown(size: 124, color: FocusTheme.ink)
-            HStack(spacing: 12) {
-            Button("结束休息") { store.resetToReady() }
-                .buttonStyle(.plain).font(.system(size: 17, weight: .medium))
-                .frame(width: 224, height: 56)
-                .background(FocusTheme.accent.opacity(0.1), in: Capsule())
-                .accessibilityIdentifier("focus.endRest")
-                .help("结束休息，回到准备；不会自动开始下一轮。")
-                AutomaticCycleToggle(store: store)
-            }.padding(.top, 36).zIndex(20)
-        }
-    }
-
-    private var wellbeingActions: some View {
-        HStack(spacing: 24) {
-            FocusWellbeingShortcut(title: "1 分钟冥想", symbol: "leaf.fill",
-                color: Color(red: 0.43, green: 0.54, blue: 0.30), id: "focus.meditation") { onTool(.meditation) }
-            FocusWellbeingShortcut(title: "情绪记录", symbol: "heart.fill",
-                color: Color(red: 0.92, green: 0.47, blue: 0.41), id: "focus.mood") { onTool(.mood) }
-        }
-    }
-
-    private var legacyContents: some View {
-        VStack(spacing: 16) {
-            Text("上次的计时已暂停").font(.system(size: 15)).foregroundStyle(FocusTheme.secondary)
-            countdown(size: 96, color: FocusTheme.ink)
-                .overlay(alignment: .trailing) { resetControl.offset(x: 56) }
-            primary("继续这轮计时", id: "focus.resumeLegacy") { store.togglePause() }
-            Text("已完成记录不会清空").font(.system(size: 11)).foregroundStyle(FocusTheme.secondary)
-        }
-    }
-
-    private var resetControl: some View {
-        Button { store.resetToReady() } label: {
-            Image(systemName: "arrow.counterclockwise").font(.system(size: 17, weight: .medium))
-                .frame(width: 36, height: 36).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(FocusTheme.secondary)
-            .help("重置为准备状态，保留已有记录")
-            .accessibilityLabel("重置计时").accessibilityIdentifier("focus.reset")
-    }
-
-    private var completionContents: some View {
+    private var illustration: some View {
         VStack(spacing: 12) {
-            FocusPaw(size: 152).scaleEffect(rewardLanded ? 1 : 0.6)
-                .offset(y: rewardLanded ? 0 : -70).rotationEffect(.degrees(rewardLanded ? -8 : -20))
-                .opacity(rewardLanded ? 1 : 0)
-            Text("这一轮，完成了").font(.system(size: 26, weight: .semibold))
-            Text("\(Int((store.completionRecord?.seconds ?? 0) / 60)) 分钟")
-                .font(.system(size: 60, weight: .semibold, design: .rounded)).monospacedDigit()
+            StationeryCat(name: scene.rawValue)
+                .frame(maxWidth: 360, maxHeight: .infinity)
+                .id(scene).transition(.opacity)
+            Text(scene.caption)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(scene.accent)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(StationeryTheme.card.opacity(0.82), in: RoundedRectangle(cornerRadius: StationeryTheme.largeRadius))
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: entryDuration), value: scene)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var phaseControls: some View {
+        if store.isPaused {
+            Text("本轮计时已暂停").foregroundStyle(StationeryTheme.secondary)
+            HStack(spacing: 10) {
+                primary("继续这轮计时", id: "focus.resumeLegacy") { store.togglePause() }
+                Button {
+                    if store.isPausedFocus {
+                        store.requestPausedFocusAbandonment(in: NSApp.keyWindow)
+                    } else {
+                        store.resetToReady()
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise").frame(width: 34, height: 34)
+                }.buttonStyle(StationeryButtonStyle())
+                    .help(store.isPausedFocus ? "确认后放弃本轮，保留已投入时长" : "结束休息，回到准备")
+                    .accessibilityLabel(store.isPausedFocus ? "放弃本轮专注" : "结束休息")
+                    .accessibilityIdentifier("focus.reset")
+            }
+            Text("已完成记录不会清空").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
+        } else {
+            switch scene {
+            case .idle: readyControls
+            case .focus: focusControls
+            case .done: completionControls
+            case .rest: restControls
+            }
+        }
+    }
+
+    private var readyControls: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            StationeryTaskControls(store: store)
             HStack(spacing: 12) {
-                primary("休息一下", id: "focus.startRest") { store.startBreak() }
+                primary("开始专注", id: "focus.start") { store.startFocus() }
                 AutomaticCycleToggle(store: store)
-            }.padding(.top, 8).zIndex(20)
-            HStack(spacing: 22) {
-                Button("记一笔") { openNote() }.accessibilityIdentifier("focus.note")
+            }.zIndex(1)
+            if showsAbandonedFeedback, let record = store.lastAbandonedRecord {
+                let elapsed = record.seconds < 60 ? "\(Int(record.seconds)) 秒" : "\(Int(record.seconds / 60)) 分钟"
+                Text("本轮已结束，\(elapsed)已记录")
+                    .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
+                    .accessibilityIdentifier("focus.abandonedFeedback")
+            }
+        }
+    }
+
+    private var focusControls: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(store.activeTask.isEmpty ? "专注中" : store.activeTask)
+                .font(.system(size: 16, weight: .semibold)).lineLimit(1)
+            ProgressView(value: store.progress)
+                .progressViewStyle(StationeryProgressStyle(tint: scene.accent))
+                .accessibilityLabel("本轮专注进度")
+            HStack(spacing: 12) {
+                HoldToAbandon(action: store.endCurrentSession).frame(width: 164, height: 42)
+                AutomaticCycleToggle(store: store)
+            }
+        }
+    }
+
+    private var completionControls: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            if let record = store.completionRecord, !record.task.isEmpty {
+                Text(record.task).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+            }
+            HStack(spacing: 9) {
+                primary("开始休息", id: "focus.startRest") { store.startBreak() }
+                tool("记一笔", icon: "pencil", id: "focus.note", action: openNote)
                     .popover(isPresented: $showsNote) { noteEditor }
-                Divider().frame(height: 12)
-                Button("先不休息") { store.resetToReady() }.accessibilityIdentifier("focus.skipRest")
-            }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(FocusTheme.secondary).padding(.top, 4)
-        }.frame(width: 400)
+            }
+            HStack(spacing: 12) {
+                AutomaticCycleToggle(store: store)
+                Button("先不休息") { store.resetToReady() }
+                    .buttonStyle(.link)
+                    .tint(StationeryTheme.secondary)
+                    .accessibilityIdentifier("focus.skipRest")
+            }.font(.system(size: 13, weight: .medium))
+        }
+    }
+
+    private var restControls: some View {
+        HStack(spacing: 12) {
+            primary("结束休息", id: "focus.endRest") { store.resetToReady() }
+                .help("结束休息，回到准备；不会自动开始下一轮。")
+            AutomaticCycleToggle(store: store)
+        }
     }
 
     private var footer: some View {
-        VStack {
-            Spacer()
-            Button(action: onHistory) {
-                HStack(spacing: 9) {
-                    ForEach(Array(store.todayRecords.suffix(8))) { record in
-                        FocusPaw(size: 40).saturation(record.completed ? 1 : 0)
-                            .opacity(record.completed ? 1 : 0.48)
-                            .offset(y: completed && record.id == store.completionRecordID && !rewardLanded ? -32 : 0)
-                            .help(record.completed ? "完成一轮" : "提前结束 · \(elapsed(record.seconds))")
+        HStack(spacing: 14) {
+            if scene != .focus {
+                if scene != .done {
+                    HStack(spacing: 8) {
+                        tool("记录心情", icon: "heart", id: "focus.mood") { onTool(.mood) }
+                        tool("呼吸放松", icon: "wind", id: "focus.meditation") { onTool(.meditation) }
+                        tool("统计", icon: "chart.bar", id: "focus.statistics", action: onHistory)
+                        tool("设置", icon: "gearshape", id: "focus.settings") { showsSettings = true }
                     }
-                    Text("今日 \(store.focusCountToday) 轮").font(.system(size: 13, weight: .medium))
-                        .padding(.leading, 8)
-                    Image(systemName: "chevron.right").font(.system(size: 10))
-                }.foregroundStyle(FocusTheme.secondary).frame(height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("今日 \(store.focusCountToday) 轮，\(store.todayMinutes) 分钟，查看记录")
-                .accessibilityIdentifier("focus.history")
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 32).padding(.bottom, 24)
-                .padding(.trailing, 180)
+                }
+                Spacer(minLength: 0)
+                Button(action: onHistory) {
+                    TodayHarvestView(store: store)
+                }.buttonStyle(StationeryButtonStyle(ink: StationeryTheme.stamp, radius: StationeryTheme.mediumRadius))
+                    .accessibilityLabel("今日收获，\(store.focusCountToday) 轮，\(store.todayMinutes) 分钟，查看记录")
+                    .accessibilityIdentifier("focus.history")
+            }
         }
+        .frame(height: 44)
+        .padding(.top, 14)
+        .overlay(alignment: .top) { Rectangle().fill(StationeryTheme.annotation.opacity(0.24)).frame(height: 1) }
+        .opacity(scene == .focus ? 0 : 1)
     }
 
-    private var runningBackground: some View {
-        Group {
-            if let url = Bundle.main.url(forResource: "focus-quiet-backdrop-v1", withExtension: "png"),
-               let image = NSImage(contentsOf: url) {
-                Image(nsImage: image).resizable().scaledToFill()
-            } else { Color(red: 0.54, green: 0.68, blue: 0.94) }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+    private func tool(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 10).frame(height: 34)
+        }
+        .buttonStyle(StationeryButtonStyle())
+        .accessibilityIdentifier(id)
     }
-    private func countdown(size: CGFloat, color: Color) -> some View {
-        Text(store.remainingText() ?? store.configuredFocusText)
-            .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().tracking(-3)
-            .foregroundStyle(color).fixedSize().accessibilityIdentifier("focus.countdown")
-    }
+
     private func primary(_ title: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title).frame(width: 272, height: 64) }
-            .buttonStyle(FocusPillStyle(fill: FocusTheme.accent, ink: .white, fontSize: 23)).accessibilityIdentifier(id)
+        Button(action: action) {
+            Text(title).font(.system(size: 16, weight: .semibold)).frame(width: 148, height: 42)
+        }.buttonStyle(StationeryButtonStyle(fill: scene.accent, ink: .white, radius: StationeryTheme.mediumRadius))
+            .accessibilityIdentifier(id)
     }
-    private func elapsed(_ seconds: TimeInterval) -> String {
-        seconds < 60 ? "\(Int(seconds)) 秒" : "\(Int(seconds / 60)) 分钟"
-    }
+
     private func openNote() {
         guard let record = store.completionRecord ?? store.latestCompleted else { return }
-        note = record.note; noteRecordID = record.id; showsNote = true
+        note = record.note
+        noteRecordID = record.id
+        showsNote = true
     }
+
     private var noteEditor: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("记下这一轮的成果").font(.system(size: 16, weight: .semibold))
             TextField("完成了什么？（选填）", text: $note).textFieldStyle(.roundedBorder)
             HStack {
-                Text("\(note.count)/100").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("\(note.count)/100").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
                 Spacer()
                 Button("保存") {
                     if let noteRecordID { store.updateNote(id: noteRecordID, note: note) }
                     showsNote = false
                 }.disabled(note.count > 100).keyboardShortcut(.defaultAction)
+                    .buttonStyle(StationeryButtonStyle())
             }
-        }.padding(22).frame(width: 330)
+        }.padding(22).frame(width: 330).background(StationeryTheme.card)
+    }
+}
+
+private struct StationeryProgressStyle: ProgressViewStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { geometry in
+            let shape = RoundedRectangle(cornerRadius: StationeryTheme.smallRadius)
+            shape.fill(tint.opacity(0.12))
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(tint).frame(width: geometry.size.width * (configuration.fractionCompleted ?? 0))
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(tint.opacity(0.65), lineWidth: StationeryTheme.lineWidth))
+        }.frame(height: 10)
     }
 }
 
 private struct AutomaticCycleToggle: View {
     @ObservedObject var store: PomodoroStore
-    var scale: CGFloat = 1
-    var lightInk = false
     @State private var hovered = false
     @State private var showsTooltip = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: store.toggleAutomaticCycle) {
-            Image(systemName: "repeat")
-                .font(.system(size: 14.4 * scale, weight: .medium))
-                .overlay {
-                    if !store.hasAutomaticTransitions {
-                        Image(systemName: "line.diagonal")
-                            .font(.system(size: 19 * scale, weight: .medium))
+            HStack(spacing: 6) {
+                Image(systemName: "repeat")
+                    .overlay {
+                        if !store.hasAutomaticTransitions { Image(systemName: "line.diagonal") }
                     }
-                }
-                .foregroundStyle(ink)
-                .frame(width: 28.8 * scale, height: 28.8 * scale)
-                .background(background, in: Circle())
-                // The visible button is 20% smaller; preserve a forgiving hit target.
-                .frame(width: 36 * scale, height: 36 * scale)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .onHover {
-                hovered = $0
-                if !$0 { showsTooltip = false }
+                Text(store.hasAutomaticTransitions ? "循环开" : "循环关")
+            }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 34)
+        }
+        .buttonStyle(StationeryButtonStyle(fill: store.hasAutomaticTransitions ? StationeryTheme.Scene.focus.paper : StationeryTheme.card,
+                                           ink: store.hasAutomaticTransitions ? StationeryTheme.Scene.focus.accent : StationeryTheme.secondary))
+        .onHover {
+            hovered = $0
+            if !$0 { showsTooltip = false }
+        }
+        .task(id: hovered) {
+            guard hovered else { return }
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            if hovered { showsTooltip = true }
+        }
+        .overlay(alignment: .topLeading) {
+            if showsTooltip {
+                AutomaticCycleTooltip(text: store.automaticCycleHelp)
+                    .offset(y: 44)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                    .transition(.opacity)
             }
-            .task(id: hovered) {
-                guard hovered else { return }
-                do { try await Task.sleep(nanoseconds: 200_000_000) }
-                catch { return }
-                guard !Task.isCancelled, hovered else { return }
-                showsTooltip = true
-            }
-            .overlay(alignment: lightInk ? .bottomLeading : .topLeading) {
-                if showsTooltip {
-                    AutomaticCycleTooltip(text: store.automaticCycleHelp, scale: scale)
-                        .offset(x: 12 * scale, y: (lightInk ? -48 : 48) * scale)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                        .transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: showsTooltip)
-            .zIndex(showsTooltip ? 20 : 0)
-            .accessibilityLabel(store.hasAutomaticTransitions ? "关闭自动循环" : "恢复自动循环")
-            .accessibilityValue(store.hasAutomaticTransitions ? "已开启" : "已关闭")
-            .accessibilityHint(store.automaticCycleHelp)
-            .accessibilityIdentifier("focus.automaticCycleToggle")
-    }
-
-    private var ink: Color {
-        if lightInk { return .white.opacity(store.hasAutomaticTransitions ? 1 : 0.55) }
-        return store.hasAutomaticTransitions ? Color(red: 0.23, green: 0.46, blue: 1) : FocusTheme.secondary
-    }
-    private var background: Color {
-        if lightInk { return .white.opacity(hovered ? 0.15 : 0) }
-        return hovered ? FocusTheme.accent.opacity(0.12) : .white.opacity(0.55)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: showsTooltip)
+        .zIndex(showsTooltip ? 20 : 0)
+        .accessibilityLabel(store.hasAutomaticTransitions ? "关闭自动循环" : "恢复自动循环")
+        .accessibilityValue(store.hasAutomaticTransitions ? "已开启" : "已关闭")
+        .accessibilityHint(store.automaticCycleHelp)
+        .accessibilityIdentifier("focus.automaticCycleToggle")
     }
 }
 
 struct AutomaticCycleTooltip: View {
     let text: String
-    var scale: CGFloat = 1
+
     var body: some View {
         let lines = text.components(separatedBy: "\n")
-        VStack(alignment: .leading, spacing: 5 * scale) {
-            Text(lines.first ?? "").font(.system(size: 12 * scale, weight: .semibold))
+        VStack(alignment: .leading, spacing: 5) {
+            Text(lines.first ?? "").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(StationeryTheme.ink)
             Text(lines.dropFirst().joined(separator: "\n"))
-                .font(.system(size: 11 * scale)).lineSpacing(3 * scale)
+                .font(.system(size: 11)).lineSpacing(3).foregroundStyle(StationeryTheme.secondary)
         }
-        .foregroundStyle(Color(red: 0.12, green: 0.15, blue: 0.20))
-        .padding(12 * scale)
-        .frame(width: 260 * scale, alignment: .leading)
+        .padding(12)
+        .frame(width: 260, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 10 * scale))
-        .overlay(RoundedRectangle(cornerRadius: 10 * scale).strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.15), radius: 9 * scale, x: 0, y: 3 * scale)
+        .modifier(StationeryFrame())
     }
 }
 
-/// The ready-page illustration and controls; the enclosing flow owns the timer
-/// so it can remain continuous when the controls fade away.
-private struct FocusReadySurface: View {
+private struct StationeryTaskControls: View {
     @ObservedObject var store: PomodoroStore
-    let onSettings: () -> Void
-    let onHistory: () -> Void
-    let onTool: (ToolboxTool) -> Void
-    var feedback: String?
-    var controlsOpacity: Double = 1
-    var controlsFadeDuration: TimeInterval = 0.16
+    @State private var showsPresets = false
+    @State private var showsEditor = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { showsPresets.toggle() } label: {
+                HStack(spacing: 9) {
+                    Text(store.draftTask.isEmpty ? "添加本轮任务（选填）" : store.draftTask)
+                        .font(.system(size: 14, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(store.settings.focusMinutes)m").font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(StationeryTheme.secondary)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }.padding(.horizontal, 11).frame(width: 238, height: 36)
+            }
+            .buttonStyle(StationeryButtonStyle(radius: StationeryTheme.mediumRadius))
+            .accessibilityLabel("切换任务和专注时长")
+            .accessibilityValue("\(store.draftTask.isEmpty ? "未添加任务" : store.draftTask)，\(store.settings.focusMinutes) 分钟")
+            .accessibilityIdentifier("focus.quickPresets")
+            .popover(isPresented: $showsPresets, arrowEdge: .bottom) { quickPresets }
+            Button { showsEditor = true } label: {
+                Text("编辑").font(.system(size: 13, weight: .medium)).padding(.horizontal, 10).frame(height: 36)
+            }.buttonStyle(StationeryButtonStyle())
+                .accessibilityLabel("编辑本轮任务和时长").accessibilityIdentifier("focus.taskEdit")
+        }
+        .sheet(isPresented: $showsEditor) {
+            StationeryTaskEditor(store: store, dismiss: { showsEditor = false })
+        }
+    }
+
+    private var quickPresets: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("任务").font(.system(size: 12, weight: .semibold)).foregroundStyle(StationeryTheme.secondary)
+            if store.taskPresets.isEmpty {
+                Text("还没有任务").font(.system(size: 13)).foregroundStyle(StationeryTheme.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(store.taskPresets) { preset in
+                            Button {
+                                store.saveTaskConfiguration(name: preset.name, category: preset.category, focusMinutes: preset.focusMinutes)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "checkmark").opacity(store.draftTask == preset.name ? 1 : 0).frame(width: 14)
+                                    Text(preset.name).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Text("\(preset.focusMinutes)m").foregroundStyle(StationeryTheme.secondary)
+                                }.padding(.horizontal, 9).frame(height: 28).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .background(store.draftTask == preset.name ? StationeryTheme.ink.opacity(0.07) : .clear,
+                                            in: RoundedRectangle(cornerRadius: StationeryTheme.smallRadius))
+                                .accessibilityAddTraits(store.draftTask == preset.name ? .isSelected : [])
+                        }
+                    }
+                }.frame(height: min(158, CGFloat(store.taskPresets.count) * 31))
+            }
+            Text("专注时长").font(.system(size: 12, weight: .semibold)).foregroundStyle(StationeryTheme.secondary)
+            HStack(spacing: 7) {
+                ForEach([15, 25, 45, 60], id: \.self) { minutes in
+                    let selected = store.settings.focusMinutes == minutes
+                    Button {
+                        store.saveTaskConfiguration(name: store.draftTask, category: store.draftCategory, focusMinutes: minutes)
+                        showsPresets = false
+                    } label: {
+                        Text("\(minutes)m").font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .frame(width: 44, height: 28)
+                    }.buttonStyle(StationeryButtonStyle(fill: selected ? StationeryTheme.ink : StationeryTheme.card, ink: selected ? .white : StationeryTheme.ink))
+                        .accessibilityLabel("\(minutes) 分钟")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+        .font(.system(size: 13)).foregroundStyle(StationeryTheme.ink)
+        .padding(16).frame(width: 264, alignment: .leading).background(StationeryTheme.card)
+    }
+}
+
+private struct StationeryTaskEditor: View {
+    @ObservedObject var store: PomodoroStore
+    let dismiss: () -> Void
     @State private var taskDraft = ""
     @State private var minutesDraft = 25
-    @State private var taskOptionsDraft: [FocusTaskPreset] = []
+    @State private var presets: [FocusTaskPreset] = []
     @State private var isAddingTask = false
-    @State private var hoveredTaskID: UUID?
-    @State private var showsTaskEditor = false
-    @State private var showsTaskHistory = false
     @FocusState private var taskFocused: Bool
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = geometry.size.height
-            let scale = min(width / 800, height / 600)
-            let column = min(width * 0.355, 380 * scale)
-            let center = width * 0.2775
-            ZStack {
-                if let url = Bundle.main.url(forResource: "focus-window-scene-v1", withExtension: "png"),
-                   let image = NSImage(contentsOf: url) {
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: width, height: height).clipped()
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                } else { Color(red: 0.98, green: 0.98, blue: 0.96) }
-                Group {
-                Text(AppBrand.wordmark).font(.system(size: 11 * scale, weight: .medium))
-                    .foregroundStyle(Color(red: 0.43, green: 0.43, blue: 0.43))
-                    .position(x: width / 2, y: 14 * scale)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                HStack(spacing: 15 * scale) {
-                    Button(action: onHistory) { readyIcon("chart", fallback: "chart.bar.xaxis", size: 23 * scale).frame(width: 36 * scale, height: 36 * scale) }
-                        .help("数据统计").accessibilityLabel("数据统计").accessibilityIdentifier("focus.statistics")
-                    Button(action: onSettings) { readyIcon("settings", fallback: "gearshape", size: 23 * scale).frame(width: 36 * scale, height: 36 * scale) }
-                        .help("设置").accessibilityLabel("设置").accessibilityIdentifier("focus.settings")
-                }.buttonStyle(FocusReadyQuietStyle()).position(x: width - 64 * scale, y: 59 * scale)
-
-                Button {
-                    showsTaskEditor = true
-                } label: {
-                    HStack(spacing: 9 * scale) {
-                        Text(store.draftTask.isEmpty ? "添加本轮任务（选填）" : store.draftTask)
-                            .font(.system(size: (store.draftTask.isEmpty ? 15 : 19) * scale, weight: .medium))
-                            .lineLimit(1).truncationMode(.tail)
-                        Text("编辑").font(.system(size: 10 * scale)).foregroundStyle(Color(red: 0.51, green: 0.55, blue: 0.62))
-                    }.padding(.horizontal, 12 * scale).frame(maxWidth: column, minHeight: 42 * scale)
-                        .contentShape(RoundedRectangle(cornerRadius: 9))
-                }.buttonStyle(FocusReadyQuietStyle())
-                    .accessibilityLabel("编辑本轮任务和时长").accessibilityIdentifier("focus.taskEdit")
-                    .accessibilityValue(store.draftTask.isEmpty ? "未添加任务" : store.draftTask)
-                    .sheet(isPresented: $showsTaskEditor) { taskEditor }
-                    .position(x: center, y: height * 0.54)
-
-                HStack(spacing: 12 * scale) {
-                Button { store.startFocus() } label: {
-                    Text("开始专注").font(.system(size: 21 * scale, weight: .medium))
-                        .frame(width: column - 48 * scale, height: 55 * scale)
-                }.buttonStyle(FocusReadyPrimaryStyle())
-                    .accessibilityIdentifier("focus.start")
-                AutomaticCycleToggle(store: store, scale: scale)
-                }.position(x: center, y: height * 0.64).zIndex(20)
-
-                HStack(spacing: 10 * scale) {
-                    readyShortcut("1 分钟冥想", icon: "leaf", fallback: "leaf", id: "focus.meditation", scale: scale, width: (column + 12 * scale) / 2) {
-                        onTool(.meditation)
-                    }
-                    readyShortcut("记录心情", icon: "heart", fallback: "heart", id: "focus.mood", scale: scale, width: (column + 12 * scale) / 2) {
-                        onTool(.mood)
-                    }
-                }.position(x: center, y: height * 0.758)
-
-                if let feedback {
-                    Text(feedback).font(.system(size: 11 * scale)).foregroundStyle(FocusTheme.secondary)
-                        .position(x: center, y: height * 0.84).accessibilityIdentifier("focus.abandonedFeedback")
-                }
-                Button { onHistory() } label: {
-                    HStack(spacing: 18 * scale) {
-                        HStack(spacing: 8 * scale) {
-                            ForEach(Array(store.todayRecords.suffix(5))) { record in
-                                FocusPaw(size: 36 * scale).saturation(record.completed ? 1 : 0)
-                                    .opacity(record.completed ? 1 : 0.48)
-                                    .help(record.completed ? "完成一轮" : "提前结束")
-                            }
-                        }.accessibilityHidden(true)
-                        Text("今日 \(store.focusCountToday) 轮 · \(store.todayMinutes) 分钟")
-                            .font(.system(size: 13 * scale, weight: .medium)).lineLimit(1)
-                    }.padding(.horizontal, 10 * scale).frame(height: 44 * scale)
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(FocusReadyQuietStyle())
-                    .accessibilityLabel("今日 \(store.focusCountToday) 轮，\(store.todayMinutes) 分钟，查看记录")
-                    .accessibilityIdentifier("focus.history")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 32 * scale).padding(.bottom, 24 * scale).padding(.trailing, width * 0.43)
-                }.opacity(controlsOpacity)
-                    .animation(controlsFadeDuration > 0 ? .easeOut(duration: controlsFadeDuration) : nil, value: controlsOpacity)
-            }.foregroundStyle(Color(red: 0.19, green: 0.24, blue: 0.34))
-                .frame(width: width, height: height).clipped()
-        }.ignoresSafeArea()
-            .onChange(of: store.phase) { if $0 == .focus { showsTaskEditor = false } }
-    }
-
-    private func saveTask() {
-        store.saveUnifiedTask(name: taskDraft, focusMinutes: minutesDraft, presets: taskOptionsDraft)
-        showsTaskEditor = false
-        taskFocused = false
-    }
-    private func readyIcon(_ name: String, fallback: String, size: CGFloat) -> some View {
-        Group {
-            if let url = Bundle.main.url(forResource: "focus-icon-\(name)-v1", withExtension: "png"), let image = NSImage(contentsOf: url) {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-            } else { Image(systemName: fallback).resizable().scaledToFit() }
-        }.frame(width: size, height: size).accessibilityHidden(true)
-    }
-    private func readyShortcut(_ title: String, icon: String, fallback: String, id: String, scale: CGFloat, width: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10 * scale) {
-                readyIcon(icon, fallback: fallback, size: 24 * scale)
-                Text(title).font(.system(size: 14 * scale, weight: .medium)).lineLimit(1)
-            }.frame(width: width, height: 48 * scale).contentShape(RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(FocusReadyQuietStyle()).accessibilityIdentifier(id)
-    }
-    private var taskEditor: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("本轮任务").font(.system(size: 16, weight: .semibold))
-            HStack(spacing: 12) {
-                Text(isAddingTask ? "新任务" : "任务").frame(width: 70, alignment: .leading)
-                if isAddingTask {
-                    TextField("输入任务名称", text: $taskDraft).textFieldStyle(.roundedBorder)
-                        .focused($taskFocused).onSubmit { if !taskDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { saveTask() } }
-                        .accessibilityLabel("新任务名称").accessibilityIdentifier("focus.taskInput")
-                } else {
-                    Button { showsTaskHistory.toggle() } label: {
-                        HStack {
-                            Text(taskDraft.isEmpty ? "选择任务" : taskDraft).lineLimit(1)
-                            Spacer(minLength: 12)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 16, height: 18).background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4))
-                        }.padding(.leading, 6).padding(.trailing, 2).frame(maxWidth: .infinity, minHeight: 22)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.bordered)
-                        .accessibilityLabel("任务").accessibilityValue(taskDraft)
-                        .accessibilityIdentifier("focus.taskPicker")
-                        .popover(isPresented: $showsTaskHistory, arrowEdge: .bottom) { taskMenu }
-                }
-            }
-            HStack(spacing: 12) {
-                Text("专注时长").frame(width: 70, alignment: .leading)
-                Stepper("\(minutesDraft) 分钟", value: $minutesDraft, in: 1...180)
-                    .accessibilityIdentifier("focus.taskMinutes")
-                Spacer(minLength: 0)
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("本轮任务").font(.system(size: 17, weight: .semibold))
             if isAddingTask {
-                Button("返回任务列表") {
-                    isAddingTask = false
-                    let previous = taskOptionsDraft.first { $0.name == store.draftTask } ?? taskOptionsDraft.first
-                    taskDraft = previous?.name ?? ""
-                    taskFocused = false
-                }.buttonStyle(.link).accessibilityIdentifier("focus.backToTaskList")
+                TextField("例如：阅读、写方案", text: $taskDraft)
+                    .textFieldStyle(.roundedBorder).focused($taskFocused)
+                    .accessibilityIdentifier("focus.taskName")
+                if !presets.isEmpty {
+                    Button("返回任务列表") {
+                        let previous = presets.first { $0.name == store.draftTask } ?? presets.first
+                        if let previous { select(previous) }
+                        isAddingTask = false
+                    }.buttonStyle(.link).accessibilityIdentifier("focus.backToTaskList")
+                }
             } else {
-                Text("保存后，下次继续沿用所选任务和时长。")
-                    .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
+                taskList
+                Button {
+                    taskDraft = ""
+                    isAddingTask = true
+                    DispatchQueue.main.async { taskFocused = true }
+                } label: {
+                    Label("新增任务…", systemImage: "plus").padding(.horizontal, 9).frame(height: 30)
+                }.buttonStyle(StationeryButtonStyle()).accessibilityIdentifier("focus.newTask")
             }
+            Stepper("专注时长 · \(minutesDraft) 分钟", value: $minutesDraft, in: 1...180)
+                .accessibilityIdentifier("focus.taskMinutes")
+            Text("保存后，下次继续沿用所选任务和时长。")
+                .font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
             HStack {
-                Button("取消") { showsTaskEditor = false }.keyboardShortcut(.cancelAction)
+                Button("取消", action: dismiss).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("保存并使用", action: saveTask).keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                Button("保存并使用") {
+                    store.saveUnifiedTask(name: taskDraft, focusMinutes: minutesDraft, presets: presets)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(isAddingTask && taskDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("focus.saveTask")
             }
-        }.font(.system(size: 13)).padding(22).frame(width: 360).environment(\.colorScheme, .light)
-            .onAppear {
-                taskDraft = store.draftTask
-                minutesDraft = store.settings.focusMinutes
-                taskOptionsDraft = store.taskPresets
-                isAddingTask = taskOptionsDraft.isEmpty
-                showsTaskHistory = false
-                NSApp.activate(ignoringOtherApps: true)
-                taskFocused = isAddingTask
-            }
-            .onDisappear { taskFocused = false; showsTaskHistory = false }
+        }
+        .font(.system(size: 13)).padding(22).frame(width: 370).background(StationeryTheme.card)
+        .onAppear {
+            taskDraft = store.draftTask
+            minutesDraft = store.settings.focusMinutes
+            presets = store.taskPresets
+            isAddingTask = presets.isEmpty
+            taskFocused = isAddingTask
+        }
     }
 
-    private var taskMenu: some View {
-        VStack(spacing: 6) {
-            if taskOptionsDraft.isEmpty {
-                Text("还没有任务").foregroundStyle(.secondary).padding(12)
+    private var taskList: some View {
+        Group {
+            if presets.isEmpty {
+                Text("还没有任务").foregroundStyle(StationeryTheme.secondary).padding(8)
             } else {
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(taskOptionsDraft) { preset in
+                        ForEach(presets) { preset in
                             HStack(spacing: 0) {
-                                Button {
-                                    taskDraft = preset.name; minutesDraft = preset.focusMinutes
-                                    showsTaskHistory = false
-                                } label: {
+                                Button { select(preset) } label: {
                                     HStack(spacing: 8) {
-                                        Image(systemName: "checkmark").opacity(taskDraft == preset.name ? 1 : 0)
-                                            .frame(width: 14)
+                                        Image(systemName: "checkmark").opacity(taskDraft == preset.name ? 1 : 0).frame(width: 14)
                                         Text(preset.name).lineLimit(1)
-                                        Spacer(minLength: 4)
-                                    }.padding(.leading, 8).frame(maxWidth: .infinity, minHeight: 30)
-                                        .contentShape(Rectangle())
+                                        Spacer(minLength: 0)
+                                    }.padding(.leading, 8).frame(height: 31).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityLabel("选择任务 \(preset.name)")
+                                    .accessibilityAddTraits(taskDraft == preset.name ? .isSelected : [])
                                 Button {
-                                    taskOptionsDraft.removeAll { $0.id == preset.id }
+                                    presets.removeAll { $0.id == preset.id }
                                     if taskDraft == preset.name {
-                                        taskDraft = taskOptionsDraft.first?.name ?? ""
-                                        if let first = taskOptionsDraft.first { minutesDraft = first.focusMinutes }
+                                        if let first = presets.first { select(first) }
+                                        else { taskDraft = "" }
                                     }
                                 } label: {
-                                    Image(systemName: "trash").frame(width: 30, height: 30)
-                                        .foregroundStyle(.secondary).opacity(hoveredTaskID == preset.id ? 1 : 0.4)
-                                }.buttonStyle(.plain).help("移除选项，历史专注记录保留；保存后生效")
+                                    Image(systemName: "trash").frame(width: 27, height: 27)
+                                }.buttonStyle(StationeryButtonStyle(ink: StationeryTheme.secondary))
+                                    .help("移除选项，历史专注记录保留；保存后生效")
                                     .accessibilityLabel("删除任务 \(preset.name)")
-                            }.background(taskDraft == preset.name ? Color.accentColor.opacity(0.13) : Color.clear,
-                                         in: RoundedRectangle(cornerRadius: 5))
-                                .onHover { hoveredTaskID = $0 ? preset.id : nil }
+                            }
+                            .background(taskDraft == preset.name ? StationeryTheme.ink.opacity(0.07) : .clear,
+                                        in: RoundedRectangle(cornerRadius: StationeryTheme.smallRadius))
                         }
-                    }
-                }.frame(height: min(240, CGFloat(taskOptionsDraft.count) * 32))
+                    }.padding(.trailing, 4)
+                }.frame(height: min(166, CGFloat(presets.count) * 33))
             }
-            Divider()
-            Button {
-                showsTaskHistory = false; isAddingTask = true; taskDraft = ""
-                DispatchQueue.main.async { taskFocused = true }
-            } label: {
-                Label("新增任务…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
-                .accessibilityIdentifier("focus.newTask")
-        }.padding(6).frame(width: 270).font(.system(size: 13))
+        }.accessibilityIdentifier("focus.taskPicker")
+    }
+
+    private func select(_ preset: FocusTaskPreset) {
+        taskDraft = preset.name
+        minutesDraft = preset.focusMinutes
     }
 }
 
-/// DIN's glyph outlines extend above its advertised ascender. SwiftUI Text
-/// clips that overshoot; center the real outlines in a roomy native surface.
-// Interpolate in SwiftUI before updating AppKit; NSViewRepresentable's own
-// property updates otherwise jump to their final value during layout motion.
-private struct AnimatedTimerInk: AnimatableModifier {
-    let text: String
-    let scale: CGFloat
-    let compactDigits: Bool
-    var lightInk: Double
-    var animatableData: Double {
-        get { lightInk }
-        set { lightInk = newValue }
-    }
-    func body(content: Content) -> some View {
-        ReadyTimerLabel(text: text, scale: scale, compactDigits: compactDigits, lightInk: lightInk)
-    }
+@MainActor
+private func showFocusAbandonmentConfirmation(in window: NSWindow, onFinish: @escaping (Bool) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = "结束这轮专注？"
+    alert.informativeText = "已投入的时间会保留，但不计为完成一轮。"
+    alert.addButton(withTitle: "保留本轮")
+    alert.addButton(withTitle: "放弃本轮").hasDestructiveAction = true
+    alert.beginSheetModal(for: window) { result in onFinish(result == .alertSecondButtonReturn) }
 }
 
-private struct ReadyTimerLabel: NSViewRepresentable {
-    let text: String
-    let scale: CGFloat
-    let compactDigits: Bool
-    let lightInk: Double
-    func makeNSView(context: Context) -> ReadyTimerDisplay { ReadyTimerDisplay() }
-    func updateNSView(_ view: ReadyTimerDisplay, context: Context) {
-        view.text = text; view.scale = scale; view.compactDigits = compactDigits
-        view.lightInk = lightInk; view.needsDisplay = true
-    }
-}
-
-private final class ReadyTimerDisplay: NSView {
-    var text = "25:00"
-    var scale: CGFloat = 1
-    var compactDigits = false
-    var lightInk: Double = 0
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let parts = text.split(separator: ":")
-        let digitSize: CGFloat = compactDigits ? 144 : 184
-        let digitFont = NSFont(name: "DINCondensed-Bold", size: digitSize * scale) ?? .systemFont(ofSize: digitSize * scale)
-        let colonFont = NSFont(name: "ArialRoundedMTBold", size: 107 * scale) ?? .systemFont(ofSize: 107 * scale)
-        let ink = CGFloat(min(1, max(0, lightInk)))
-        let segments = [(String(parts.first ?? "25"), digitFont), (":", colonFont), (String(parts.last ?? "00"), digitFont)]
-        func line(_ value: String, font: NSFont) -> CTLine {
-            CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
-                .font: font, .kern: -6 * scale,
-                .foregroundColor: NSColor(red: 0.09 + 0.91 * ink, green: 0.11 + 0.89 * ink,
-                                          blue: 0.14 + 0.86 * ink, alpha: 1)
-            ]))
+extension PomodoroStore {
+    func requestPausedFocusAbandonment(in window: NSWindow?) {
+        guard let window, window.attachedSheet == nil, isPausedFocus else { return }
+        let sessionID = activeSessionID
+        showFocusAbandonmentConfirmation(in: window) { [weak self] confirmed in
+            if confirmed { self?.abandonPausedFocus(confirmedSessionID: sessionID) }
         }
-        let lines = segments.map { line($0.0, font: $0.1) }
-        // Digit advances are tabular but outline widths (especially 1) differ.
-        // Center fixed zero-reference cells, not each live string's outline.
-        let boxes = segments.map { value, font in
-            CTLineGetBoundsWithOptions(line(value == ":" ? ":" : String(repeating: "0", count: value.count), font: font), .useGlyphPathBounds)
-        }
-        let widths = lines.map { CGFloat(CTLineGetTypographicBounds($0, nil, nil, nil)) }
-        let gap = 6 * scale
-        var x = (bounds.width - widths.reduce(0, +) - gap * 2) / 2
-        context.saveGState()
-        context.textMatrix = .identity
-        for index in lines.indices {
-            let box = boxes[index]
-            context.textPosition = CGPoint(x: x + (widths[index] - box.width) / 2 - box.minX,
-                                           y: bounds.midY - box.midY)
-            CTLineDraw(lines[index], context)
-            x += widths[index] + gap
-        }
-        context.restoreGState()
     }
 }
 
-private struct FocusReadyQuietStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isFocused) private var focused
-    @State private var hovered = false
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background((hovered || focused) ? Color.white.opacity(configuration.isPressed ? 0.8 : 0.62) : .clear,
-                in: RoundedRectangle(cornerRadius: 10))
-            .shadow(color: .black.opacity((hovered || focused) ? 0.075 : 0), radius: configuration.isPressed ? 2 : 9, y: configuration.isPressed ? 1 : 3)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(focused ? FocusTheme.accent : .clear, lineWidth: 2))
-            .onHover { hovered = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
-    }
-}
-
-private struct FocusReadyPrimaryStyle: ButtonStyle {
-    @State private var hovered = false
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(.white)
-            .background(Color(red: 0.24, green: configuration.isPressed ? 0.41 : 0.48, blue: configuration.isPressed ? 0.88 : 0.99), in: Capsule())
-            .shadow(color: FocusTheme.accent.opacity(hovered ? 0.16 : 0), radius: configuration.isPressed ? 2 : 7, y: configuration.isPressed ? 1 : 3)
-            .onHover { hovered = $0 }
-    }
-}
-
-private struct FocusWellbeingShortcut: View {
-    let title: String
-    let symbol: String
-    let color: Color
-    let id: String
-    let action: () -> Void
-    @State private var hovered = false
-    var body: some View {
-        Button(action: action) {
-            Label {
-                Text(title).font(.system(size: 13, weight: .medium))
-            } icon: {
-                Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(color)
-            }.foregroundStyle(FocusTheme.secondary).padding(.horizontal, 12).frame(height: 40)
-                .background(hovered ? color.opacity(0.08) : .clear, in: Capsule())
-                .contentShape(Capsule())
-        }.buttonStyle(.plain).onHover { hovered = $0 }.accessibilityIdentifier(id)
-    }
-}
-
-/// Pointer hold is cancellable on release/leave. Keyboard and VoiceOver use an explicit
-/// confirmation, so neither a stray click nor a single key abandons a session.
+/// Pointer hold can be cancelled. Keyboard and VoiceOver use a confirmation sheet.
 struct HoldToAbandon: NSViewRepresentable {
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeNSView(context: Context) -> HoldAbandonButton { HoldAbandonButton() }
-    func updateNSView(_ view: HoldAbandonButton, context: Context) { view.onConfirm = action }
+    func updateNSView(_ view: HoldAbandonButton, context: Context) {
+        view.onConfirm = action
+        view.reduceMotion = reduceMotion
+    }
 }
 
 final class HoldAbandonButton: NSButton {
     var onConfirm: (() -> Void)?
+    var reduceMotion = false
+    private let holdDuration: TimeInterval = 1
+    private let dragTolerance: CGFloat = 16
     private var work: DispatchWorkItem?
     private var started: TimeInterval?
     private var progressTimer: Timer?
+    private var showsConfirmation = false
+
     override var acceptsFirstResponder: Bool { true }
+
     init() {
         super.init(frame: .zero)
         isBordered = false
+        title = "长按 1 秒放弃"
         setAccessibilityLabel("长按放弃专注")
-        setAccessibilityHelp("按住一秒半放弃；松开或移出可取消。键盘或辅助功能激活时需要确认。")
+        setAccessibilityHelp("按住一秒放弃，松开或移出可取消。键盘或辅助功能激活时需要确认。")
         setAccessibilityIdentifier("focus.abandon")
-        font = .systemFont(ofSize: 15, weight: .medium)
-        contentTintColor = NSColor(red: 0.09, green: 0.14, blue: 0.23, alpha: 1)
-        title = "长按放弃专注"
     }
+
     required init?(coder: NSCoder) { nil }
+
     override func mouseDown(with event: NSEvent) {
-        guard work == nil else { return }
+        guard work == nil, !showsConfirmation, window?.isKeyWindow == true else { return }
         started = ProcessInfo.processInfo.systemUptime
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.window?.isKeyWindow == true else { self?.cancelHold(); return }
+            guard let self else { return }
+            let shouldConfirm = self.started != nil && self.window?.isKeyWindow == true
             self.cancelHold()
-            self.onConfirm?()
+            if shouldConfirm { self.onConfirm?() }
         }
         work = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
-        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.needsDisplay = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdDuration, execute: item)
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.needsDisplay = true }
+        progressTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
         needsDisplay = true
     }
+
     override func mouseUp(with event: NSEvent) { cancelHold() }
+
     override func mouseDragged(with event: NSEvent) {
-        if !bounds.insetBy(dx: -6, dy: -6).contains(convert(event.locationInWindow, from: nil)) { cancelHold() }
+        if !bounds.insetBy(dx: -dragTolerance, dy: -dragTolerance).contains(convert(event.locationInWindow, from: nil)) {
+            cancelHold()
+        }
     }
-    override func viewDidMoveToWindow() { if window == nil { cancelHold() } }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 || event.keyCode == 36 { confirmAccessible() }
-        else { super.keyDown(with: event) }
-    }
-    override func accessibilityPerformPress() -> Bool { confirmAccessible(); return true }
-    private func confirmAccessible() {
-        guard let window else { return }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window { NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window) }
         cancelHold()
-        let alert = NSAlert()
-        alert.messageText = "结束这轮专注？"
-        alert.informativeText = "已投入的时间会保留，但不计为完成一轮。"
-        alert.addButton(withTitle: "继续专注")
-        alert.addButton(withTitle: "放弃本轮")
-        alert.beginSheetModal(for: window) { [weak self] result in
-            if result == .alertSecondButtonReturn { self?.onConfirm?() }
+        if let newWindow {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey(_:)),
+                                                   name: NSWindow.didResignKeyNotification, object: newWindow)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    @objc private func windowResignedKey(_ notification: Notification) { cancelHold() }
+
+    override func keyDown(with event: NSEvent) {
+        if [49, 36, 76].contains(event.keyCode) {
+            if !event.isARepeat { confirmAccessible() }
+        } else {
+            super.keyDown(with: event)
         }
     }
+
+    override func accessibilityPerformPress() -> Bool {
+        confirmAccessible()
+        return true
+    }
+
+    private func confirmAccessible() {
+        guard let window, window.attachedSheet == nil, !showsConfirmation else { return }
+        cancelHold()
+        showsConfirmation = true
+        showFocusAbandonmentConfirmation(in: window) { [weak self] confirmed in
+            self?.showsConfirmation = false
+            if confirmed { self?.onConfirm?() }
+        }
+    }
+
     private func cancelHold() {
-        work?.cancel(); work = nil; started = nil
-        progressTimer?.invalidate(); progressTimer = nil; needsDisplay = true
+        work?.cancel()
+        work = nil
+        started = nil
+        progressTimer?.invalidate()
+        progressTimer = nil
+        needsDisplay = true
     }
+
     override func draw(_ dirtyRect: NSRect) {
-        if let started {
-            let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / 1.5)
-            NSColor.white.withAlphaComponent(0.22).setFill()
-            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width * progress, height: bounds.height),
-                         xRadius: 12, yRadius: 12).fill()
-        }
-        super.draw(dirtyRect)
+        let ink = StationeryTheme.nativeColor(0x2E2723)
+        let accent = StationeryTheme.nativeColor(0x2B5243)
+        let elapsed = started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        let progress = min(1, elapsed / holdDuration)
+        let press = reduceMotion ? 0 : StationeryTheme.pressDepth * min(1, elapsed / StationeryTheme.pressDuration)
+        let direction: CGFloat = isFlipped ? 1 : -1
+        let borderWidth = StationeryTheme.lineWidth
+        let rect = bounds.insetBy(dx: borderWidth / 2, dy: 3)
+        let face = rect.offsetBy(dx: 0, dy: direction * press)
+        let radius = StationeryTheme.smallRadius
+        let outline = NSBezierPath(roundedRect: face, xRadius: radius, yRadius: radius)
+
+        ink.withAlphaComponent(0.19).setFill()
+        NSBezierPath(roundedRect: rect.offsetBy(dx: 1, dy: direction * StationeryTheme.pressDepth),
+                     xRadius: radius, yRadius: radius).fill()
+        StationeryTheme.nativeColor(0xFFFDF8).setFill()
+        outline.fill()
+        NSGraphicsContext.saveGraphicsState()
+        outline.addClip()
+        accent.withAlphaComponent(0.27).setFill()
+        NSBezierPath(rect: CGRect(x: face.minX, y: face.minY, width: face.width * progress, height: face.height)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        ink.setStroke()
+        outline.lineWidth = borderWidth
+        outline.stroke()
+
+        let label = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: ink
+        ])
+        let size = label.size()
+        label.draw(at: NSPoint(x: face.midX - size.width / 2, y: face.midY - size.height / 2))
     }
+
+    override func drawFocusRingMask() {
+        let radius = StationeryTheme.smallRadius
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 }
 
+struct TodayHarvestView: View {
+    @ObservedObject var store: PomodoroStore
+    private let displayLimit = 8
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text("今日收获").font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 4) {
+                if store.todayRecords.isEmpty {
+                    Image(systemName: "pawprint").font(.system(size: 13))
+                        .foregroundStyle(StationeryTheme.stamp.opacity(0.62))
+                }
+                ForEach(store.todayRecords.suffix(displayLimit)) { record in
+                    Image(systemName: "pawprint.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(record.completed ? StationeryTheme.stamp : StationeryTheme.annotation)
+                        .help(record.completed ? "完成一轮" : "提前结束")
+                }
+            }.accessibilityHidden(true)
+            Text("\(store.focusCountToday) 轮 · \(store.todayMinutes) 分钟")
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(StationeryTheme.ink)
+        }
+        .foregroundStyle(StationeryTheme.stamp)
+        .lineLimit(1)
+        .padding(.horizontal, 10).frame(height: 34)
+    }
+}
 struct FocusPaw: View {
     let size: CGFloat
     var body: some View {
@@ -859,30 +805,5 @@ struct FocusPaw: View {
            let image = NSImage(contentsOf: url) {
             Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
         }
-    }
-}
-
-struct FocusPillStyle: ButtonStyle {
-    let fill: Color
-    let ink: Color
-    var fontSize: CGFloat = 21
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: fontSize, weight: .semibold, design: .rounded))
-            .foregroundStyle(ink)
-            .background(fill.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
-            .shadow(color: fill.opacity(0.2), radius: configuration.isPressed ? 3 : 10, y: 5)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-struct TodayHarvestView: View {
-    @ObservedObject var store: PomodoroStore
-    var body: some View {
-        HStack(spacing: 8) {
-            FocusPaw(size: 28)
-            Text("今日 \(store.focusCountToday) 轮 · \(store.todayMinutes) 分钟")
-                .font(.system(size: 12)).foregroundStyle(FocusTheme.secondary)
-        }.padding(13)
     }
 }

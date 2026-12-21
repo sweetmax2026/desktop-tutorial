@@ -9,6 +9,7 @@ enum AppBrand {
 
 enum PomodoroPhase: String, Codable { case idle, focus, shortBreak, longBreak, readyForFocus, paused, completed }
 enum BubbleAction { case dismiss, startNextFocus, startMeditation, viewFocusResult }
+enum BubbleKind { case guardHidden, guardFailure, meditationBlocked, meditationReminder, restCompleted, focusCompleted }
 
 struct BubbleMessage {
     let text: String
@@ -16,6 +17,14 @@ struct BubbleMessage {
     let action: BubbleAction
     var detail: String = ""
     var symbol: String = "checkmark.shield"
+    var kind: BubbleKind?
+    var expiresAt: Date?
+
+    func isAvailable(canStartMeditation: Bool, at time: Date) -> Bool {
+        guard action == .startMeditation else { return true }
+        return canStartMeditation && (expiresAt.map { time < $0 } ?? true)
+    }
+
     var secondaryTitle: String? {
         switch action {
         case .dismiss: return nil
@@ -23,6 +32,38 @@ struct BubbleMessage {
         case .startMeditation: return "暂时不用"
         case .viewFocusResult: return "稍后查看"
         }
+    }
+}
+
+final class BubbleQueue: ObservableObject {
+    struct Entry: Identifiable {
+        let id: UUID
+        let message: BubbleMessage
+    }
+
+    @Published private var entries: [Entry] = []
+    var current: Entry? { entries.first }
+    var pendingCount: Int { max(0, entries.count - 1) }
+
+    func append(_ message: BubbleMessage) {
+        if let kind = message.kind, let index = entries.firstIndex(where: { $0.message.kind == kind }) {
+            entries[index] = Entry(id: entries[index].id, message: message)
+            return
+        }
+        // Keep the visible card and make room by dropping the oldest waiting card.
+        if entries.count == 3 { entries.remove(at: 1) }
+        entries.append(Entry(id: UUID(), message: message))
+    }
+
+    func discardUnavailable(canStartMeditation: Bool, at time: Date) {
+        entries.removeAll { !$0.message.isAvailable(canStartMeditation: canStartMeditation, at: time) }
+    }
+
+    @discardableResult
+    func removeCurrent(id: UUID) -> Bool {
+        guard current?.id == id else { return false }
+        entries.removeFirst()
+        return true
     }
 }
 
@@ -157,11 +198,13 @@ final class PomodoroStore: ObservableObject {
     deinit { timer?.invalidate() }
 
     var isPaused: Bool { phase == .paused }
+    var isFocusSession: Bool { phase == .focus || isPausedFocus }
+    var isPausedFocus: Bool { phase == .paused && !isRestSession }
     var isRestSession: Bool {
         phase == .shortBreak || phase == .longBreak ||
         (phase == .paused && (phaseBeforePause == .shortBreak || phaseBeforePause == .longBreak))
     }
-    // Kept for source compatibility. New sessions cannot be paused from any surface.
+    // General timer controls only resume paused sessions. The pet menu has its own explicit pause action.
     var canPause: Bool { false }
     var hasActiveSession: Bool { phase == .focus || isRestSession || isPaused }
     var canEnd: Bool { hasActiveSession }
@@ -384,15 +427,29 @@ final class PomodoroStore: ObservableObject {
         phase = .focus; pausedRemaining = nil; endDate = now().addingTimeInterval(focusDuration)
     }
 
+    func pauseFocusFromPet() {
+        guard phase == .focus, let endDate else { return }
+        let current = now()
+        guard endDate > current else { refreshForCurrentTime(); return }
+        currentTime = current
+        pausedRemaining = endDate.timeIntervalSince(current)
+        phaseBeforePause = .focus
+        self.endDate = nil
+        phase = .paused
+        announceStateChanged()
+    }
+
     func togglePause() {
-        // Only resume an explicitly paused legacy snapshot. Never introduce new pauses.
+        // Restore the same countdown for both legacy snapshots and pauses from the pet menu.
         guard phase == .paused else { return }
         if phase == .paused {
             guard let pausedRemaining else { return }
-            phase = phaseBeforePause ?? .focus
-            endDate = now().addingTimeInterval(pausedRemaining)
+            let resumedPhase = phaseBeforePause ?? .focus
+            currentTime = now()
+            endDate = currentTime.addingTimeInterval(pausedRemaining)
             self.pausedRemaining = nil
             phaseBeforePause = nil
+            phase = resumedPhase
         }
         announceStateChanged()
     }
@@ -412,16 +469,26 @@ final class PomodoroStore: ObservableObject {
 
     /// Reset is never a shortcut around the deliberate focus abandonment gesture.
     func resetToReady() {
-        guard phase != .focus else { return }
+        guard !isFocusSession else { return }
         endCurrentSession()
     }
 
     func endCurrentSession() {
+        guard !isPausedFocus else { return }
+        finishCurrentSession()
+    }
+
+    func abandonPausedFocus(confirmedSessionID: UUID?) {
+        guard isPausedFocus, activeSessionID == confirmedSessionID else { return }
+        finishCurrentSession()
+    }
+
+    private func finishCurrentSession() {
         if phase == .focus, let endDate, endDate <= now() {
             refreshForCurrentTime()
             return
         }
-        if phase == .focus || (phase == .paused && phaseBeforePause == .focus) {
+        if isFocusSession {
             let remaining = pausedRemaining ?? endDate.map { max(0, $0.timeIntervalSince(now())) } ?? activeDuration
             if let startedAt, let activeSessionID, activeDuration - remaining >= 1 {
                 records.append(FocusRecord(id: activeSessionID, startedAt: startedAt, endedAt: now(),
@@ -473,7 +540,7 @@ final class PomodoroStore: ObservableObject {
                 actionTitle: settings.autoStartFocus ? "知道了" : "开始下一轮",
                 action: settings.autoStartFocus ? .dismiss : .startNextFocus,
                 detail: settings.autoStartFocus ? "休息结束，已自动开始 \(settings.focusMinutes) 分钟专注。" : "准备好了，再开始下一轮。",
-                symbol: "play.circle"))
+                symbol: "play.circle", kind: .restCompleted))
             onNotification?(AppBrand.name, settings.autoStartFocus
                 ? "休息结束，已自动开始下一轮专注。" : "休息结束。准备好开始下一轮了吗？")
         default: return
@@ -492,7 +559,7 @@ final class PomodoroStore: ObservableObject {
         onBubble(BubbleMessage(text: "这一轮，完成了", actionTitle: automaticRest ? "知道了" : "查看收获",
             action: automaticRest ? .dismiss : .viewFocusResult,
             detail: "已专注 \(Int(record.seconds / 60)) 分钟，猫爪已收好。" +
-                (automaticRest ? "已自动开始休息。" : "准备好了再休息。"), symbol: "pawprint.fill"))
+                (automaticRest ? "已自动开始休息。" : "准备好了再休息。"), symbol: "pawprint.fill", kind: .focusCompleted))
     }
 
     private func completedFocusCount(on date: Date) -> Int {

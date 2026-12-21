@@ -5,12 +5,17 @@
   <key>CFBundleDisplayName</key><string>Pang 大师</string>
   <key>CFBundleExecutable</key><string>PangpangDesktopPet</string>
   <key>CFBundleIdentifier</key><string>com.tiantian.pangpang-desktop-pet</string>
-  <key>CFBundleIconName</key><string>Pangpang</string>
-  <key>CFBundleIconFile</key><string>Pangpang</string>
+  <key>CFBundleIconName</key><string>PangStationery</string>
+  <key>CFBundleIconFile</key><string>PangStationery</string>
   <key>CFBundleName</key><string>Pang 大师</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.11</string>
-  <key>CFBundleVersion</key><string>45</string>
+  <key>CFBundleShortVersionString</key><string>1.2.14</string>
+  <key>CFBundleVersion</key><string>48</string>
+  <key>PangFocusCallbackScheme</key><string>pang-focus</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Notification Focus Callback</string>
+    <key>CFBundleURLSchemes</key><array><string>pang-focus</string></array>
+  </dict></array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><false/>
   <key>NSHighResolutionCapable</key><true/>

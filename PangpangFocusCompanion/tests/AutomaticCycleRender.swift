@@ -13,6 +13,7 @@ import SwiftUI
         let store = PomodoroStore(defaults: defaults, now: { clock }, schedulesTimer: false)
         let blocker = AppBlockerStore(defaults: defaults, monitorsApplications: false)
         let wellbeing = WellbeingStore(defaults: defaults, schedulesTimer: false)
+        wellbeing.bindFocus(store)
         store.saveUnifiedTask(name: "工作", focusMinutes: 25, presets: store.taskPresets)
         var settings = store.settings
         settings.autoStartBreak = true; settings.autoStartFocus = true
@@ -84,6 +85,37 @@ import SwiftUI
             let bitmap = supportView.bitmapImageRepForCachingDisplay(in: supportView.bounds)!
             supportView.cacheDisplay(in: supportView.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(filename + ".png"))
+        }
+        store.endCurrentSession()
+        store.startFocus()
+        for blocked in [true, false] {
+            if !blocked { store.endCurrentSession() }
+            precondition(wellbeing.canStartMeditation == !blocked)
+            let meditationView = NSHostingView(rootView: MeditationPage(wellbeing: wellbeing,
+                onBack: {}, onHistory: {}).environment(\.colorScheme, .light))
+            meditationView.sizingOptions = []
+            meditationView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+            window.contentView = meditationView
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            meditationView.layoutSubtreeIfNeeded()
+            let bitmap = meditationView.bitmapImageRepForCachingDisplay(in: meditationView.bounds)!
+            meditationView.cacheDisplay(in: meditationView.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(
+                blocked ? "meditation-blocked.png" : "meditation-available.png"))
+        }
+        let automation = NotificationFocusAutomation(defaults: defaults, allowsExecution: false)
+        for page in 0..<4 {
+            let setupView = NSHostingView(rootView: NotificationFocusSetupView(
+                automation: automation, onClose: {}, page: page).environment(\.colorScheme, .light))
+            setupView.sizingOptions = []
+            setupView.frame = NSRect(x: 0, y: 0, width: 500, height: 430)
+            window.setContentSize(NSSize(width: 500, height: 430))
+            window.contentView = setupView
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            setupView.layoutSubtreeIfNeeded()
+            let bitmap = setupView.bitmapImageRepForCachingDisplay(in: setupView.bounds)!
+            setupView.cacheDisplay(in: setupView.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("notification-setup-\(page).png"))
         }
         window.orderOut(nil)
         print("Rendered disposable native views at 800x600.")

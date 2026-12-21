@@ -42,220 +42,106 @@ enum PetActivity {
     case guarding
 }
 
-struct FloatingPetButton: View {
-    let phase: PomodoroPhase
-    let onTap: () -> Void
-    let onDrag: () -> Void
-    let onStartFocus: () -> Void
-    let onHide: () -> Void
-    let onQuit: () -> Void
-    @State private var isBlinking = false
-
-    var body: some View {
-        ZStack {
-            Circle().fill(PangpangPalette.petBackground)
-            Image(nsImage: petImage).resizable().scaledToFit().frame(width: 48, height: 48)
-                .scaleEffect(y: isBlinking ? 0.985 : 1)
-        }
-        .frame(width: 68, height: 68)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(PangpangPalette.petEdge, lineWidth: 1.5))
-        .shadow(color: .black.opacity(0.18), radius: 5, y: 3)
-        .overlay(
-            PetInteractionOverlay(
-                onTap: onTap,
-                onDrag: onDrag,
-                onDragEnded: savePanelPosition,
-                onStartFocus: onStartFocus,
-                onHide: onHide,
-                onQuit: onQuit
-            )
-            .frame(width: 68, height: 68)
-        )
-        .padding(9)
-        .accessibilityLabel(AppBrand.name)
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(Double.random(in: 4...7)))
-                isBlinking = true
-                try? await Task.sleep(for: .milliseconds(130))
-                isBlinking = false
-            }
-        }
-    }
-
-    private var petImage: NSImage {
-        guard let url = Bundle.main.url(forResource: "pangpang-head-v1", withExtension: "png"), let image = NSImage(contentsOf: url) else {
-            return NSImage(systemSymbolName: "cat.fill", accessibilityDescription: AppBrand.name) ?? NSImage()
-        }
-        return image
-    }
-
-    private func savePanelPosition() {
-        guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.frame.size == NSSize(width: 86, height: 86) }) else { return }
-        UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: "pangpang.pet.origin")
-    }
-}
-
-struct FloatingPetVisual: View {
-    let activity: PetActivity?
-    @State private var isBlinking = false
-
-    var body: some View {
-        ZStack {
-            Circle().fill(catGradient)
-            Image(nsImage: petImage).resizable().scaledToFit().frame(width: 48, height: 48)
-                .scaleEffect(y: isBlinking ? 0.985 : 1)
-        }
-        .frame(width: 68, height: 68)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(ringGradient, lineWidth: activity == nil ? 1.5 : 2))
-        .shadow(color: accent.opacity(activity == nil ? 0.12 : 0.26), radius: activity == nil ? 5 : 7, y: 3)
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(Double.random(in: 4...7)))
-                isBlinking = true
-                try? await Task.sleep(for: .milliseconds(130))
-                isBlinking = false
-            }
-        }
-    }
-
-    private var petImage: NSImage {
-        guard let url = Bundle.main.url(forResource: "pangpang-head-v1", withExtension: "png"), let image = NSImage(contentsOf: url) else {
-            return NSImage(systemSymbolName: "cat.fill", accessibilityDescription: AppBrand.name) ?? NSImage()
-        }
-        return image
-    }
-
-    private var accent: Color { activity.map(activityAccent) ?? PangpangPalette.petEdge }
-    private var catGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(red: 0.72, green: 0.88, blue: 0.97), Color(red: 0.78, green: 0.83, blue: 0.98), activity.map(activityAccent).map { $0.opacity(0.20) } ?? PangpangPalette.petBackground],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-    private var ringGradient: LinearGradient {
-        LinearGradient(colors: [Color(red: 0.41, green: 0.69, blue: 0.88), accent, Color(red: 0.94, green: 0.52, blue: 0.66)], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-}
-
 private struct PetStripView: View {
     let activity: PetActivity?
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            FloatingPetVisual(activity: activity)
-                .frame(width: 86, height: 86, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 3) {
+            ZStack(alignment: .bottomTrailing) {
+                StationeryCat(name: "avatar").frame(width: 56, height: 56).padding(5)
+                    .background(.white, in: RoundedRectangle(cornerRadius: StationeryTheme.largeRadius))
+                    .modifier(StationeryFrame(radius: StationeryTheme.largeRadius))
+                Circle().fill(activity == nil ? StationeryTheme.annotation : StationeryTheme.Scene.focus.accent)
+                    .frame(width: 11, height: 11)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 2)).padding(2)
+            }.frame(width: 86, height: 86)
             if let activity {
-                PetActivityBadge(activity: activity)
-                    .padding(.top, 9)
-                    .padding(.trailing, 3)
-                    .transition(.opacity.combined(with: .scale(scale: 0.82, anchor: .leading)))
+                Text(activity.label).font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(StationeryTheme.Scene.focus.accent).padding(.horizontal, 7).frame(height: 24)
+                    .modifier(StationeryFrame(fill: StationeryTheme.Scene.focus.paper, radius: StationeryTheme.smallRadius))
             }
-        }
-        .frame(width: activity == nil ? 86 : 138, height: 86, alignment: .leading)
-        .offset(x: activity == nil ? 0 : 8)
-        .frame(width: activity == nil ? 86 : 154, height: 86, alignment: .leading)
-        .animation(.easeOut(duration: 0.22), value: activityLabel)
+        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
     }
-
-    private var activityLabel: String { activity.map(PetActivityBadge.label(for:)) ?? "" }
 }
 
-private struct PetActivityBadge: View {
-    let activity: PetActivity
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: symbol)
-                .font(.system(size: 9, weight: .bold))
-            Text(Self.label(for: activity))
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-        }
-        .foregroundStyle(badgeInk)
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .background(badgeGradient, in: Capsule())
-        .overlay(Capsule().strokeBorder(badgeBorderGradient, lineWidth: 1))
-        .shadow(color: .white.opacity(0.14), radius: 1)
-        .shadow(color: tint.opacity(0.42), radius: 6, y: 2)
-        .accessibilityLabel(Self.label(for: activity))
-    }
-
-    static func label(for activity: PetActivity) -> String {
-        switch activity {
+private extension PetActivity {
+    var label: String {
+        switch self {
         case .focus: return "专注"
         case .rest: return "休息"
-        case .paused: return "暂停"
+        case .paused: return "已暂停"
         case .guarding: return "专注守护"
         }
     }
-
-    private var symbol: String {
-        switch activity {
-        case .focus: return "sparkles"
-        case .rest: return "cup.and.saucer.fill"
-        case .paused: return "moon.zzz.fill"
-        case .guarding: return "lock.fill"
-        }
-    }
-
-    private var tint: Color {
-        activityAccent(activity)
-    }
-
-    private var badgeInk: Color {
-        switch activity {
-        case .focus: return Color(red: 0.70, green: 0.20, blue: 0.29)
-        case .rest: return Color(red: 0.22, green: 0.43, blue: 0.64)
-        case .paused: return Color(red: 0.30, green: 0.31, blue: 0.38)
-        case .guarding: return Color(red: 0.32, green: 0.26, blue: 0.64)
-        }
-    }
-
-    private var badgeGradient: LinearGradient {
-        let colors: [Color]
-        switch activity {
-        case .focus:
-            colors = [Color(red: 1.0, green: 0.88, blue: 0.92), Color(red: 1.0, green: 0.79, blue: 0.85), Color(red: 0.87, green: 0.90, blue: 1.0)]
-        case .rest:
-            colors = [Color(red: 0.91, green: 0.97, blue: 1.0), Color(red: 0.77, green: 0.90, blue: 1.0), Color(red: 0.91, green: 0.87, blue: 1.0)]
-        case .paused:
-            colors = [Color(red: 0.96, green: 0.96, blue: 0.99), Color(red: 0.85, green: 0.87, blue: 0.93), Color(red: 0.95, green: 0.90, blue: 0.97)]
-        case .guarding:
-            colors = [Color(red: 1.0, green: 0.86, blue: 0.92), Color(red: 0.89, green: 0.83, blue: 1.0), Color(red: 0.80, green: 0.90, blue: 1.0)]
-        }
-        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
-    private var badgeBorderGradient: LinearGradient {
-        LinearGradient(colors: [Color(red: 0.96, green: 0.58, blue: 0.69), tint, Color(red: 0.52, green: 0.64, blue: 0.89)], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
 }
 
-private func activityAccent(_ activity: PetActivity) -> Color {
-    switch activity {
-    case .focus: return Color(red: 0.91, green: 0.39, blue: 0.48)
-    case .rest: return Color(red: 0.33, green: 0.62, blue: 0.85)
-    case .paused: return Color(red: 0.45, green: 0.47, blue: 0.54)
-    case .guarding: return Color(red: 0.48, green: 0.45, blue: 0.82)
+struct PetQuickPanel: View {
+    static let panelSize = NSSize(width: 258, height: 310)
+    @ObservedObject var store: PomodoroStore
+    @ObservedObject var wellbeing: WellbeingStore
+    let onFocus: () -> Void
+    let onMood: () -> Void
+    let onMeditation: () -> Void
+    let onOpen: () -> Void
+    let onHide: () -> Void
+    let onClose: () -> Void
+
+    private var focusTitle: String {
+        switch store.phase {
+        case .focus: return "暂停专注"
+        case .paused: return store.isRestSession ? "继续休息" : "继续专注"
+        case .completed: return "查看收获"
+        case .shortBreak, .longBreak: return "查看休息计时"
+        case .idle, .readyForFocus: return "开始专注"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                StationeryCat(name: "avatar").frame(width: 36, height: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(AppBrand.wordmark).font(.system(size: 14, weight: .semibold))
+                    Text(store.phaseTitle).font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)
+                }
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 25, height: 25)
+                }.buttonStyle(StationeryButtonStyle()).keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("关闭快捷盘")
+            }.padding(.bottom, 4)
+            row(focusTitle, icon: store.phase == .focus ? "pause" : "timer", id: "pet.focus", action: onFocus)
+            row("快速记录心情", icon: "heart", id: "pet.mood", action: onMood)
+            row("呼吸放松", icon: "wind", id: "pet.meditation", action: onMeditation)
+                .disabled(!wellbeing.canStartMeditation).help(wellbeing.canStartMeditation ? "呼吸放松" : "结束专注后可以开始冥想")
+            row("打开主窗", icon: "macwindow", id: "pet.open", action: onOpen)
+            row("隐藏桌宠", icon: "eye.slash", id: "pet.hide", action: onHide)
+        }.foregroundStyle(StationeryTheme.ink).padding(12)
+            .background { StationeryPaper(scene: .idle).clipShape(RoundedRectangle(cornerRadius: StationeryTheme.largeRadius)) }
+            .modifier(StationeryFrame(radius: StationeryTheme.largeRadius)).padding(6)
+    }
+
+    private func row(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 33)
+        }.buttonStyle(StationeryButtonStyle()).accessibilityIdentifier(id)
     }
 }
 
 final class PetContentView: NSView {
-    init(frame frameRect: NSRect, activity: PetActivity?, onTap: @escaping () -> Void, onDragChanged: @escaping () -> Void, onDragEnded: @escaping () -> Void) {
+    init(frame frameRect: NSRect, activity: PetActivity?, onTap: @escaping () -> Void, onMenu: @escaping () -> Void, onDragChanged: @escaping () -> Void, onDragEnded: @escaping () -> Void) {
         super.init(frame: frameRect)
         let button = PetButton(frame: NSRect(x: 0, y: 0, width: 86, height: 86))
         button.autoresizingMask = [.height]
         button.onTap = onTap
+        button.onMenu = onMenu
+        button.setAccessibilityValue(activity?.label ?? "未开始")
         button.onDragChanged = onDragChanged
         button.onDragEnded = onDragEnded
         addSubview(button)
 
-        // Draw the gradient badge above the interaction layer, while passing all
+        // Draw the paper avatar above the interaction layer, while passing all
         // pointer events through to the pet button underneath.
         let visual = PassthroughHostingView(rootView: PetStripView(activity: activity))
         visual.frame = bounds
@@ -272,6 +158,7 @@ private final class PassthroughHostingView<Content: View>: NSHostingView<Content
 
 final class PetButton: NSButton {
     var onTap: (() -> Void)?
+    var onMenu: (() -> Void)?
     var onDragChanged: (() -> Void)?
     var onDragEnded: (() -> Void)?
     private var mouseDownLocation: NSPoint?
@@ -298,7 +185,16 @@ final class PetButton: NSButton {
         return true
     }
 
+    override func rightMouseDown(with event: NSEvent) { onMenu?() }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let onMenu else { return false }
+        onMenu()
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { onMenu?(); return }
         mouseDownLocation = NSEvent.mouseLocation
         windowOriginAtMouseDown = window?.frame.origin
         isDragging = false
@@ -317,105 +213,11 @@ final class PetButton: NSButton {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard mouseDownLocation != nil else { return }
         highlight(false)
         defer { mouseDownLocation = nil; windowOriginAtMouseDown = nil; isDragging = false }
         if isDragging { onDragEnded?() } else { onTap?() }
     }
-}
-
-private struct PetInteractionOverlay: NSViewRepresentable {
-    let onTap: () -> Void
-    let onDrag: () -> Void
-    let onDragEnded: () -> Void
-    let onStartFocus: () -> Void
-    let onHide: () -> Void
-    let onQuit: () -> Void
-
-    func makeNSView(context: Context) -> PetInteractionView {
-        let view = PetInteractionView()
-        view.configure(
-            onTap: onTap,
-            onDrag: onDrag,
-            onDragEnded: onDragEnded,
-            onStartFocus: onStartFocus,
-            onHide: onHide,
-            onQuit: onQuit
-        )
-        return view
-    }
-
-    func updateNSView(_ view: PetInteractionView, context: Context) {
-        view.configure(
-            onTap: onTap,
-            onDrag: onDrag,
-            onDragEnded: onDragEnded,
-            onStartFocus: onStartFocus,
-            onHide: onHide,
-            onQuit: onQuit
-        )
-    }
-}
-
-private final class PetInteractionView: NSView {
-    private var initialMouseLocation: NSPoint?
-    private var initialWindowOrigin: NSPoint?
-    private var hasDragged = false
-    private var onTap: () -> Void = {}
-    private var onDrag: () -> Void = {}
-    private var onDragEnded: () -> Void = {}
-    private var onStartFocus: () -> Void = {}
-    private var onHide: () -> Void = {}
-    private var onQuit: () -> Void = {}
-
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(point) ? self : nil }
-
-    func configure(onTap: @escaping () -> Void, onDrag: @escaping () -> Void, onDragEnded: @escaping () -> Void, onStartFocus: @escaping () -> Void, onHide: @escaping () -> Void, onQuit: @escaping () -> Void) {
-        self.onTap = onTap
-        self.onDrag = onDrag
-        self.onDragEnded = onDragEnded
-        self.onStartFocus = onStartFocus
-        self.onHide = onHide
-        self.onQuit = onQuit
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        initialMouseLocation = NSEvent.mouseLocation
-        initialWindowOrigin = window?.frame.origin
-        hasDragged = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let startMouse = initialMouseLocation, let startOrigin = initialWindowOrigin, let window else { return }
-        let mouse = NSEvent.mouseLocation
-        let delta = NSSize(width: mouse.x - startMouse.x, height: mouse.y - startMouse.y)
-        hasDragged = abs(delta.width) > 2 || abs(delta.height) > 2
-        window.setFrameOrigin(NSPoint(x: startOrigin.x + delta.width, y: startOrigin.y + delta.height))
-        onDrag()
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if hasDragged { onDragEnded() } else { onTap() }
-        initialMouseLocation = nil
-        initialWindowOrigin = nil
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        let start = menu.addItem(withTitle: "开始专注", action: #selector(startFocus), keyEquivalent: "")
-        start.target = self
-        let hide = menu.addItem(withTitle: "隐藏桌面入口", action: #selector(hidePet), keyEquivalent: "")
-        hide.target = self
-        menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "退出 \(AppBrand.name)", action: #selector(quit), keyEquivalent: "")
-        quit.target = self
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
-    }
-
-    @objc private func startFocus() { onStartFocus() }
-    @objc private func hidePet() { onHide() }
-    @objc private func quit() { onQuit() }
 }
 
 enum ToolboxTool { case home, pomodoro, meditation, mood, appBlocker }
@@ -426,6 +228,7 @@ struct ToolboxView: View {
     @ObservedObject var appBlocker: AppBlockerStore
     @State private var selectedTool: ToolboxTool
     @State private var draftMeditationTime = Date()
+    @State private var duplicateMeditationTime: MeditationTime?
     @State private var savedMoodName: String?
     @State private var selectedMood: MoodOption?
     @State private var moodNote = ""
@@ -445,7 +248,7 @@ struct ToolboxView: View {
 
     var body: some View {
         ZStack {
-            FocusTheme.background.clipShape(RoundedRectangle(cornerRadius: 24))
+            StationeryPaper(scene: .idle).clipShape(RoundedRectangle(cornerRadius: StationeryTheme.largeRadius))
                 .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
                 .padding(.horizontal, 10)
                 .padding(.top, 10)
@@ -490,7 +293,7 @@ struct ToolboxView: View {
         switch selectedTool {
         case .home: return AppBrand.wordmark
         case .pomodoro: return "番茄钟"
-        case .meditation: return "1 分钟冥想"
+        case .meditation: return "呼吸放松"
         case .mood: return "1 分钟情绪记录"
         case .appBlocker: return "App 管控"
         }
@@ -510,7 +313,7 @@ struct ToolboxView: View {
                     VStack(spacing: 0) {
                         toolRow(icon: "timer", title: "番茄钟", detail: "今天 \(pomodoro.focusCountToday) 轮", tint: .red) { select(.pomodoro) }
                         Divider().padding(.leading, 43)
-                        toolRow(icon: "wind", title: "1 分钟冥想", detail: "今天 \(wellbeing.meditationCountToday) 次", tint: .blue) { select(.meditation) }
+                        toolRow(icon: "wind", title: "呼吸放松", detail: "今天 \(wellbeing.meditationCountToday) 次", tint: .blue) { select(.meditation) }
                         Divider().padding(.leading, 43)
                         toolRow(icon: "face.smiling", title: "情绪记录", detail: wellbeing.moodCountToday() == 0 ? "今天还没有记录" : "今天 \(wellbeing.moodCountToday()) 条", tint: .orange) { select(.mood) }
                         Divider().padding(.leading, 43)
@@ -541,8 +344,12 @@ struct ToolboxView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(ongoingTitle)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
-                Text(pomodoro.remainingText().map { "剩余 \($0)" } ?? "\(AppBrand.name) 不会催你，只会记得。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                if let remaining = pomodoro.remainingText() {
+                    StationeryTimer(text: "剩余 \(remaining)", size: 11).foregroundStyle(.secondary)
+                } else {
+                    Text("\(AppBrand.name) 不会催你，只会记得。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             if pomodoro.canPause {
@@ -592,7 +399,7 @@ struct ToolboxView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(pomodoro.phaseTitle).font(.system(size: 28, weight: .bold, design: .rounded))
             if let remaining = pomodoro.remainingText() {
-                Text(remaining).font(.system(size: 42, weight: .semibold, design: .monospaced)).foregroundStyle(.primary)
+                StationeryTimer(text: remaining, size: 42).foregroundStyle(.primary)
             } else {
                 Text("\(pomodoro.settings.focusMinutes) 分钟专注 · \(pomodoro.settings.shortBreakMinutes) 分钟休息 · 第 \(pomodoro.settings.longBreakInterval) 轮后 \(pomodoro.settings.longBreakMinutes) 分钟").font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -601,7 +408,13 @@ struct ToolboxView: View {
                     .buttonStyle(.borderedProminent).tint(Color(red: 0.76, green: 0.31, blue: 0.27))
                     .disabled(pomodoro.phase != .idle && pomodoro.phase != .readyForFocus)
                 if pomodoro.canPause { Button(pomodoro.isPaused ? "继续" : "暂停") { pomodoro.togglePause() }.buttonStyle(.bordered) }
-                if pomodoro.canEnd { Button("结束") { pomodoro.endCurrentSession() }.buttonStyle(.bordered) }
+                if pomodoro.isPausedFocus {
+                    Button("放弃本轮…") { pomodoro.requestPausedFocusAbandonment(in: NSApp.keyWindow) }.buttonStyle(.bordered)
+                } else if pomodoro.phase == .focus {
+                    HoldToAbandon(action: pomodoro.endCurrentSession).frame(width: 132, height: 35)
+                } else if pomodoro.isRestSession {
+                    Button("结束休息") { pomodoro.resetToReady() }.buttonStyle(.bordered)
+                }
             }
             Divider()
             statsLink(todayText: "今天已完成 \(pomodoro.focusCountToday) 轮")
@@ -614,15 +427,15 @@ struct ToolboxView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(wellbeing.isMeditating ? "慢慢呼吸。" : "给自己一分钟。")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text(wellbeing.meditationRemainingText.map { "剩余 \($0)" } ?? "随时可以开始")
-                    .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
-                BreathingFlowerView(
-                    isActive: wellbeing.isMeditating,
-                    sessionID: wellbeing.meditationSessionID
-                )
-                Button(wellbeing.isMeditating ? "重新开始 1 分钟" : "开始 1 分钟冥想") { wellbeing.startMeditation() }
+                if let remaining = wellbeing.meditationRemainingText {
+                    StationeryTimer(text: "剩余 \(remaining)", size: 12).foregroundStyle(.secondary)
+                } else {
+                    Text("随时可以开始").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                }
+                StationeryBreathingRing(start: wellbeing.meditationStartDate, end: wellbeing.meditationEndDate, diameter: 126)
+                Button(wellbeing.isMeditating ? "重新开始" : "开始 呼吸放松") { wellbeing.startMeditation() }
                     .buttonStyle(.borderedProminent).tint(.blue)
-                    .help(wellbeing.isMeditating ? "从 1:00 重新计时" : "开始 1 分钟冥想")
+                    .help(wellbeing.isMeditating ? "按已选时长重新计时" : "开始 呼吸放松")
                 Divider()
                 statsLink(todayText: "今天完成 \(wellbeing.meditationCountToday) 次")
                 Divider()
@@ -639,8 +452,13 @@ struct ToolboxView: View {
                     DatePicker("添加时间", selection: $draftMeditationTime, displayedComponents: .hourAndMinute).labelsHidden()
                     Button("添加") {
                         let components = Calendar.current.dateComponents([.hour, .minute], from: draftMeditationTime)
-                        wellbeing.addMeditationTime(hour: components.hour ?? 0, minute: components.minute ?? 0)
+                        guard let hour = components.hour, let minute = components.minute else { return }
+                        duplicateMeditationTime = wellbeing.addMeditationTime(hour: hour, minute: minute)
+                            ? nil : MeditationTime(hour: hour, minute: minute)
                     }.buttonStyle(.bordered)
+                }.onChange(of: draftMeditationTime) { _ in duplicateMeditationTime = nil }
+                if let duplicateMeditationTime, wellbeing.meditationTimes.contains(duplicateMeditationTime) {
+                    Text("\(duplicateMeditationTime.clockText) 已在提醒列表中").foregroundStyle(StationeryTheme.stamp)
                 }
             }
         }
@@ -675,28 +493,25 @@ struct ToolboxView: View {
                     TextEditor(text: $moodNote)
                         .font(.system(size: 13))
                         .scrollContentBackground(.hidden)
-                        .onChange(of: moodNote) { newValue in
-                            // Do not rewrite each keypress: doing so interrupts spaces and IME composition.
-                            if newValue.count > 100 {
-                                moodNote = String(newValue.prefix(100))
-                            }
-                        }
+
                 }
                 .frame(height: 72)
                 .padding(6)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                 HStack {
-                    Text("\(moodNote.count)/100").font(.system(size: 11)).foregroundStyle(.secondary)
+                    let excess = moodNote.count - WellbeingStore.moodNoteLimit
+                    Text(excess > 0 ? "超出 \(excess) 字，请精简后再保存" : "\(moodNote.count) / \(WellbeingStore.moodNoteLimit)")
+                        .font(.system(size: 11)).foregroundStyle(excess > 0 ? StationeryTheme.stamp : StationeryTheme.secondary)
                     Spacer()
                     Button("保存记录") {
                         let mood = selectedMood ?? MoodOption(emoji: "📝", name: "随手记")
-                        wellbeing.recordMood(emoji: mood.emoji, name: mood.name, note: moodNote)
+                        guard wellbeing.recordMood(emoji: mood.emoji, name: mood.name, note: moodNote) else { return }
                         savedMoodName = mood.name
                         moodNote = ""
                         self.selectedMood = nil
                     }
                     .buttonStyle(.borderedProminent).tint(.orange)
-                    .disabled(selectedMood == nil && moodNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(excess > 0 || (selectedMood == nil && moodNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
                 Divider()
                 statsLink(todayText: "今天已记录 \(wellbeing.moodCountToday()) 次 · 仅本地保存")
@@ -838,84 +653,69 @@ struct ToolboxView: View {
     }
 }
 
-struct BreathingFlowerView: View {
-    let isActive: Bool
-    let sessionID: UUID
-    var largeStyle = false
+struct StationeryBreathingRing: View {
+    let start: Date?
+    let end: Date?
+    var diameter: CGFloat = 242
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = false
-    @State private var isInhaling = true
+    private let pine = StationeryTheme.Scene.focus.accent
 
     var body: some View {
-        VStack(spacing: 4) {
-            ZStack {
-                ForEach(0..<(largeStyle ? 6 : 8), id: \.self) { index in
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: largeStyle ? [Color(red: 0.55, green: 0.70, blue: 1).opacity(0.35), Color(red: 0.40, green: 0.53, blue: 0.97).opacity(0.38)] : [
-                                    Color(red: 0.35, green: 0.72, blue: 0.98).opacity(0.82),
-                                    Color(red: 0.55, green: 0.55, blue: 0.96).opacity(0.76),
-                                    Color(red: 0.98, green: 0.55, blue: 0.72).opacity(0.68)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: largeStyle ? 144 : 52, height: largeStyle ? 144 : 52)
-                        .offset(y: largeStyle ? -(isExpanded ? 66 : 30) : -(isExpanded ? 34 : 16))
-                        .rotationEffect(.degrees(Double(index) * (largeStyle ? 60 : 45)))
-                        .opacity(isActive ? 0.88 : 0.48)
-                }
-
-                if !largeStyle { Circle()
-                    .fill(.white.opacity(0.72))
-                    .frame(width: 42, height: 42)
-                    .overlay {
-                        Image(systemName: "wind")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(PangpangPalette.petEdge)
-                    }
-                    .shadow(color: PangpangPalette.petEdge.opacity(0.18), radius: 6) }
-            }
-            .frame(width: largeStyle ? 300 : 142, height: largeStyle ? 256 : 142)
-
-            Text(cueText)
-                .font(.system(size: largeStyle ? 15 : 13, weight: .medium, design: .rounded))
-                .foregroundStyle(PangpangPalette.ink.opacity(0.72))
-                .contentTransition(.opacity)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background { if !largeStyle { PangpangCardBackground(tint: .blue) } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isActive ? cueText : "呼吸动画，准备开始")
-        .task(id: "\(isActive)-\(sessionID.uuidString)") {
-            guard isActive else {
-                isInhaling = true
-                withAnimation(.easeOut(duration: 0.45)) { isExpanded = false }
-                return
-            }
-
-            isInhaling = true
-            isExpanded = false
-            guard !reduceMotion else { return }
-            try? await Task.sleep(for: .milliseconds(100))
-            withAnimation(.easeInOut(duration: 4).repeatForever(autoreverses: true)) {
-                isExpanded = true
-            }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.25)) { isInhaling.toggle() }
+        TimelineView(.animation(minimumInterval: 1.0 / (reduceMotion ? 1 : 30), paused: end == nil)) { timeline in
+            let elapsed = start.map { max(0, timeline.date.timeIntervalSince($0)) } ?? 0
+            let duration = max(1, end?.timeIntervalSince(start ?? timeline.date) ?? 1)
+            let progress = end == nil ? 0 : min(elapsed / duration, 1)
+            let phase = elapsed.truncatingRemainder(dividingBy: 8)
+            let animatesBreath = end != nil && !reduceMotion
+            let wave = (1 - cos(phase * .pi / 4)) / 2
+            let rippleScale = animatesBreath ? 0.72 + (1.22 - 0.72) * wave : 1
+            let rippleOpacity = animatesBreath ? 0.14 + (0.38 - 0.14) * wave : 0.24
+            let avatarScale = animatesBreath ? 0.88 + (1.10 - 0.88) * wave : 1
+            let cue = end == nil ? "跟着 Pang，慢慢呼吸" : (phase < 4 ? "慢慢吸气" : "缓缓呼气")
+            VStack(spacing: 10) {
+                ZStack {
+                    ticks
+                    Circle().strokeBorder(pine.opacity(0.14), lineWidth: 1).padding(diameter * 0.047)
+                    Circle().trim(from: 0, to: progress)
+                        .stroke(pine, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90)).padding(diameter * 0.052)
+                    ripple(ratio: 0.74, fill: StationeryTheme.Scene.focus.dots, scale: rippleScale, opacity: rippleOpacity)
+                    ripple(ratio: 0.63, fill: StationeryTheme.card, scale: rippleScale, opacity: rippleOpacity)
+                    ripple(ratio: 0.54, fill: StationeryTheme.color(0xAEC5B7), scale: rippleScale, opacity: rippleOpacity)
+                    StationeryCat(name: "avatar")
+                        .frame(width: diameter * 0.37, height: diameter * 0.37)
+                        .padding(diameter * 0.034)
+                        .background(StationeryTheme.card, in: Circle())
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(pine.opacity(0.43), lineWidth: 1))
+                        .shadow(color: pine.opacity(0.16), radius: 0, x: 1, y: 2)
+                        .scaleEffect(avatarScale)
+                }.frame(width: diameter, height: diameter).accessibilityHidden(true)
+                Text(cue).font(.system(size: 15, weight: .medium)).foregroundStyle(pine)
             }
         }
     }
 
-    private var cueText: String {
-        if !isActive { return largeStyle ? "跟着花朵，慢慢呼吸" : "准备好后，跟着它呼吸" }
-        if reduceMotion { return "慢慢呼吸" }
-        return isInhaling ? "吸气" : "呼气"
+    private var ticks: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = size.width / 2 - 1
+            for tick in 0..<60 {
+                let angle = Double(tick) * .pi / 30 - .pi / 2
+                let inner = radius - (tick.isMultiple(of: 5) ? 7 : 3)
+                var mark = Path()
+                mark.move(to: CGPoint(x: center.x + cos(angle) * inner, y: center.y + sin(angle) * inner))
+                mark.addLine(to: CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius))
+                context.stroke(mark, with: .color(pine.opacity(tick.isMultiple(of: 5) ? 0.56 : 0.29)), lineWidth: 1)
+            }
+        }
+    }
+
+    private func ripple(ratio: CGFloat, fill: Color, scale: CGFloat, opacity: Double) -> some View {
+        Circle().fill(fill).overlay(Circle().strokeBorder(pine, lineWidth: 1))
+            .frame(width: diameter * ratio, height: diameter * ratio)
+            .scaleEffect(scale)
+            .opacity(opacity)
     }
 }
 
@@ -941,52 +741,59 @@ private struct MoodOption: Identifiable {
     ]
 }
 
+struct QueuedBubbleView: View {
+    @ObservedObject var queue: BubbleQueue
+    let finish: (UUID, Bool) -> Void
+
+    var body: some View {
+        if let entry = queue.current {
+            BubbleView(message: entry.message, pendingCount: queue.pendingCount,
+                       onAction: { finish(entry.id, true) }, onDismiss: { finish(entry.id, false) })
+                .id(entry.id)
+        }
+    }
+}
+
 struct BubbleView: View {
-    static let panelSize = NSSize(width: 352, height: 184)
+    static let panelSize = NSSize(width: 368, height: 196)
     let message: BubbleMessage
+    var pendingCount = 0
     let onAction: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: message.symbol).font(.system(size: 34, weight: .medium))
-                    .foregroundStyle(FocusTheme.accent).frame(width: 40).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(message.text).font(.system(size: 18, weight: .bold, design: .rounded))
-                        .fixedSize(horizontal: false, vertical: true).lineLimit(2)
-                    Text(message.detail).font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(FocusTheme.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 11) {
+                Image(systemName: message.symbol).font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(StationeryTheme.Scene.focus.accent).frame(width: 32).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(message.text).font(.system(size: 17, weight: .semibold)).lineLimit(2)
+                    Text(message.detail).font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true).lineLimit(3)
                 }
                 Spacer(minLength: 0)
-            }.padding(.top, 12).padding(.trailing, 8)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24)
+                }.buttonStyle(StationeryButtonStyle()).accessibilityLabel("关闭提示")
+            }
             Spacer(minLength: 0)
-            HStack(spacing: 10) {
-                Spacer()
-                if let title = message.secondaryTitle {
-                    Button(title, action: onDismiss).buttonStyle(HintButtonStyle(primary: false))
+            HStack(spacing: 9) {
+                if pendingCount > 0 {
+                    Button(action: onDismiss) {
+                        Text("下一条 · \(pendingCount)").font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 8).frame(height: 30)
+                    }.buttonStyle(StationeryButtonStyle()).accessibilityIdentifier("bubble.next")
+                } else if let title = message.secondaryTitle {
+                    Button(title, action: onDismiss).buttonStyle(SettingsActionStyle())
                 }
-                Button(message.actionTitle, action: onAction).buttonStyle(HintButtonStyle(primary: true))
+                Spacer(minLength: 0)
+                Button(message.actionTitle, action: onAction).buttonStyle(SettingsActionStyle(primary: true))
             }
         }
-        .padding(20).frame(width: 336, height: 168, alignment: .topLeading)
-        .foregroundStyle(FocusTheme.ink)
-        .background(LinearGradient(colors: [Color(red: 0.97, green: 0.98, blue: 1), Color(red: 0.93, green: 0.95, blue: 1)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 20))
-        .overlay(alignment: .topTrailing) {
-            Button(action: onDismiss) { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28) }
-                .buttonStyle(.plain).foregroundStyle(FocusTheme.secondary).padding(8).accessibilityLabel("关闭提示")
-        }
+        .padding(15).frame(width: 352, height: 180, alignment: .topLeading)
+        .foregroundStyle(StationeryTheme.ink)
+        .background { StationeryPaper(scene: .idle).clipShape(RoundedRectangle(cornerRadius: StationeryTheme.largeRadius)) }
+        .modifier(StationeryFrame(radius: StationeryTheme.largeRadius))
         .padding(8)
-    }
-}
-
-struct HintButtonStyle: ButtonStyle {
-    var primary: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 13, weight: .semibold, design: .rounded))
-            .foregroundStyle(primary ? .white : FocusTheme.secondary)
-            .padding(.horizontal, 18).frame(height: 34)
-            .background(primary ? FocusTheme.accent : FocusTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

@@ -4,7 +4,8 @@
   <key>CFBundleDisplayName</key><string>Pang Sandbox Preview</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-  <key>CFBundleIconName</key><string>Pangpang</string>
+  <key>CFBundleIconName</key><string>PangStationery</string>
+  <key>CFBundleIconFile</key><string>PangStationery</string>
   <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
@@ -12,4 +13,9 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>PangFeedbackURL</key><string>https://pang-feedback.maxwithcoconut.workers.dev/api/feedback</string>
+  <key>PangFocusCallbackScheme</key><string>pang-focus-sandbox</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Notification Focus Callback</string>
+    <key>CFBundleURLSchemes</key><array><string>pang-focus-sandbox</string></array>
+  </dict></array>
 </dict></plist>

@@ -57,6 +57,7 @@ final class PreviewDelegate: NSObject, NSApplicationDelegate {
         wellbeing = WellbeingStore(defaults: defaults)
         clock = Calendar.current.date(byAdding: .hour, value: 10, to: day)!
         store = PomodoroStore(defaults: defaults, now: { [unowned self] in clock }, schedulesTimer: false)
+        wellbeing.bindFocus(store)
         for index in 0..<2 {
             clock = Calendar.current.date(byAdding: .hour, value: 10 + index, to: day)!
             store.draftTask = index == 0 ? "阅读一章" : "整理方案"

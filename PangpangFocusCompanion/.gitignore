@@ -30,3 +30,6 @@ design/release-acceptance-*/
 design/feedback-admin-preview.png
 design/feedback-live-installed.png
 design/cloudflare-authorization.png
+# Locally signed Shortcuts may include account-linked signing information.
+Resources/NotificationFocus/*.shortcut
+Resources/NotificationFocus/signing-mode.txt

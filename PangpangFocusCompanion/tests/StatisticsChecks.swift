@@ -21,6 +21,26 @@ enum StatisticsChecks {
         let monthly = statisticsSamples(values: [(ten, 25)], range: DateInterval(start: yearStart, end: yearEnd), hourly: false, calendar: calendar)
         assert(monthly.count == 12 && monthly[9].value == 25)
         assert(statisticsSamples(values: [], range: range, hourly: true, calendar: calendar).allSatisfy { $0.value == 0 })
+        var filter = StatisticsDateFilter()
+        filter.selectPreset(.week)
+        let presetRange = filter.range(now: ten, calendar: calendar)
+        filter.openEditor()
+        filter.draft.start = ten
+        filter.draft.end = eleven
+        assert(filter.period == .week && filter.range(now: ten, calendar: calendar) == presetRange)
+        filter.cancelEditing()
+        assert(filter.draft == filter.applied && filter.range(now: ten, calendar: calendar) == presetRange)
+        filter.openEditor()
+        filter.draft.start = ten
+        filter.draft.end = eleven
+        filter.applyDraft()
+        assert(filter.period == .custom && filter.range(now: ten, calendar: calendar) == range)
+        filter.openEditor()
+        filter.draft.start = weekStart
+        assert(filter.range(now: ten, calendar: calendar) == range)
+        filter.cancelEditing()
+        assert(filter.period == .custom && filter.range(now: ten, calendar: calendar) == range)
+        print("PASS: draft range never changes the live filter; cancel preserves presets and custom filters, Apply includes the selected end day")
         print("PASS: hourly/daily/monthly totals, missing days zero, midnight exclusion, empty range")
     }
 }

@@ -25,16 +25,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let pomodoro: PomodoroStore
     private let wellbeing: WellbeingStore
     private let appBlocker: AppBlockerStore
+    private let notificationFocus: NotificationFocusAutomation
     private let registersGlobalShortcut: Bool
 
     init(defaults: UserDefaults = .standard, registersGlobalShortcut: Bool = true, monitorsApplications: Bool = true) {
         pomodoro = PomodoroStore(defaults: defaults)
         wellbeing = WellbeingStore(defaults: defaults)
         appBlocker = AppBlockerStore(defaults: defaults, monitorsApplications: monitorsApplications)
+        notificationFocus = NotificationFocusAutomation(defaults: defaults,
+            allowsExecution: monitorsApplications,
+            scheme: Bundle.main.object(forInfoDictionaryKey: "PangFocusCallbackScheme") as? String ?? "pang-focus")
         self.registersGlobalShortcut = registersGlobalShortcut
         super.init()
+        wellbeing.bindFocus(pomodoro)
     }
     private var petWindow: NSPanel?
+    private var petQuickWindow: NSPanel?
+    private var petQuickPresentedAt: TimeInterval = 0
     private var toolboxWindow: NSPanel?
     private var bubbleWindow: NSPanel?
     private var focusWindow: NSPanel?
@@ -45,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var miniVisibilityOverride: Bool?
     private var presentedSessionID: UUID?
     private var statusItem: NSStatusItem?
+    private lazy var menuBarCatIcon = makeMenuBarCatIcon()
     private var moveObserver: NSObjectProtocol?
     private var lastTool: ToolboxTool = .home
     private var lastSurface: ToolboxSurface = .toolbox(.home)
@@ -53,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var shortcut: ToolboxShortcut?
     private var shortcutObserver: NSObjectProtocol?
     private var bubbleDismissal: DispatchWorkItem?
+    private let bubbles = BubbleQueue()
     private var outsideClickMonitor: Any?
     private var localClickMonitor: Any?
     private var toolboxPresentedAt: TimeInterval = 0
@@ -69,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         pomodoro.onStateChange = { [weak self] in
             guard let self else { return }
             self.appBlocker.setFocusActive(self.pomodoro.phase == .focus)
+            self.notificationFocus.setFocusActive(self.pomodoro.isFocusSession)
+            self.presentCurrentBubble()
             self.configureStatusItem()
             self.updatePetPresentation()
             if self.presentedSessionID != self.pomodoro.activeSessionID, self.pomodoro.activeSessionID != nil {
@@ -88,21 +99,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Its action opens the existing result; it never starts a break itself.
         pomodoro.onFloatingEntryChange = { [weak self] in
             guard let self else { return }
-            if self.floatingEntryEnabled { self.showPet() } else { self.petWindow?.orderOut(nil) }
+            if self.floatingEntryEnabled { self.showPet() } else {
+                self.petWindow?.orderOut(nil)
+                self.petQuickWindow?.orderOut(nil)
+            }
             self.configureStatusItem()
             self.repositionAttachedPanels()
         }
         wellbeing.onMeditationScheduleChanged = { [weak self] times in self?.scheduleMeditationReminders(times) }
-        wellbeing.onStateChange = { [weak self] in self?.configureStatusItem() }
+        wellbeing.onStateChange = { [weak self] in
+            self?.presentCurrentBubble()
+            self?.configureStatusItem()
+        }
         wellbeing.onMeditationReminderDue = { [weak self] in
             self?.showMeditationReminder()
         }
         appBlocker.onBlockedApplication = { [weak self] application in
-            self?.showBubble(BubbleMessage(text: "\(application.name) 已暂时隐藏", actionTitle: "知道了", action: .dismiss, detail: "休息时可正常使用。"))
+            self?.showBubble(BubbleMessage(text: "\(application.name) 已暂时隐藏", actionTitle: "知道了", action: .dismiss, detail: "休息时可正常使用。", kind: .guardHidden))
         }
         appBlocker.onBlockFailed = { [weak self] application in
             self?.showBubble(BubbleMessage(text: "暂未成功隐藏 \(application.name)", actionTitle: "知道了", action: .dismiss,
-                detail: "正在重试。请先回到专注，休息时可正常使用。", symbol: "exclamationmark.shield"))
+                detail: "正在重试。请先回到专注，休息时可正常使用。", symbol: "exclamationmark.shield", kind: .guardFailure))
         }
         appBlocker.onStateChange = { [weak self] in
             self?.configureStatusItem()
@@ -111,11 +128,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         wellbeing.refreshMeditationReminders()
         pomodoro.refreshForCurrentTime()
         appBlocker.setFocusActive(pomodoro.phase == .focus)
+        notificationFocus.setFocusActive(pomodoro.isFocusSession)
         updatePetPresentation()
         updateMiniCard()
         // A regular Dock app must present its content on initial launch, too.
         // Reopen callbacks only cover later Dock activations.
         showLastSurface()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { notificationFocus.handle(url) }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard notificationFocus.needsCleanup || notificationFocus.isBusy else { return .terminateNow }
+        notificationFocus.prepareToQuit {
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -134,11 +164,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             let point = NSEvent.mouseLocation
             let existingPanel = self?.toolboxWindow.flatMap { $0.isVisible ? $0 : nil }
-            if let existingPanel, existingPanel.frame.contains(point) { return }
-            Task { @MainActor [weak self] in self?.dismissToolboxForOutsideClick(at: point, eventWindow: nil, existingPanel: existingPanel, timestamp: event.timestamp) }
+            let timestamp = event.timestamp
+            Task { @MainActor [weak self] in
+                self?.dismissPetQuickPanel(at: point, timestamp: timestamp)
+                self?.dismissToolboxForOutsideClick(at: point, eventWindow: nil, existingPanel: existingPanel, timestamp: timestamp)
+            }
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             let point = NSEvent.mouseLocation
+            self?.dismissPetQuickPanel(at: point, timestamp: event.timestamp)
             // Capture visibility before the click action navigates. Otherwise a click
             // opening a new panel can be misread as an outside click on that new panel.
             let existingPanel = self?.toolboxWindow.flatMap { $0.isVisible ? $0 : nil }
@@ -232,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             frame: NSRect(x: 0, y: 0, width: width, height: 86),
             activity: petActivity,
             onTap: { [weak self] in self?.handlePetTap() },
+            onMenu: { [weak self] in self?.togglePetQuickPanel() },
             onDragChanged: { [weak self] in self?.repositionAttachedPanels() },
             onDragEnded: { [weak self] in self?.constrainAndSavePetPosition() }
         )
@@ -264,6 +299,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    private func togglePetQuickPanel() {
+        if petQuickWindow?.isVisible == true { petQuickWindow?.orderOut(nil); return }
+        let size = PetQuickPanel.panelSize
+        let panel = petQuickWindow ?? makePanel(size: size, nonactivating: true)
+        panel.title = "\(AppBrand.name) · 桌宠快捷盘"
+        panel.becomesKeyOnlyIfNeeded = false
+        install(PetQuickPanel(store: pomodoro, wellbeing: wellbeing,
+            onFocus: { [weak self] in self?.performPetFocusAction() },
+            onMood: { [weak self] in self?.showToolbox(initialTool: .mood) },
+            onMeditation: { [weak self] in self?.startMeditation() },
+            onOpen: { [weak self] in self?.showFocusPage() },
+            onHide: { [weak self] in self?.hidePet() },
+            onClose: { [weak self] in self?.petQuickWindow?.orderOut(nil) }), in: panel)
+        place(panel, above: petWindow, preferredWidth: size.width)
+        petQuickWindow = panel
+        petQuickPresentedAt = ProcessInfo.processInfo.systemUptime
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func dismissPetQuickPanel(at point: NSPoint, timestamp: TimeInterval) {
+        guard let panel = petQuickWindow, panel.isVisible, timestamp > petQuickPresentedAt,
+              !panel.frame.contains(point), petWindow?.frame.contains(point) != true else { return }
+        panel.orderOut(nil)
+    }
+
+    private func performPetFocusAction() {
+        petQuickWindow?.orderOut(nil)
+        switch pomodoro.phase {
+        case .idle, .readyForFocus: startFocus()
+        case .focus: pomodoro.pauseFocusFromPet()
+        case .paused: pomodoro.togglePause()
+        case .completed, .shortBreak, .longBreak: showFocusPage()
+        }
+    }
+
     private var petActivity: PetActivity? {
         if appBlocker.isBlockingNow { return .guarding }
         switch pomodoro.phase {
@@ -284,6 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             frame: NSRect(x: 0, y: 0, width: width, height: 86),
             activity: petActivity,
             onTap: { [weak self] in self?.handlePetTap() },
+            onMenu: { [weak self] in self?.togglePetQuickPanel() },
             onDragChanged: { [weak self] in self?.repositionAttachedPanels() },
             onDragEnded: { [weak self] in self?.constrainAndSavePetPosition() }
         )
@@ -303,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
         let startMeditation = UNNotificationAction(
             identifier: "START_MEDITATION",
-            title: "开始 1 分钟冥想",
+            title: "开始呼吸放松",
             options: [.foreground]
         )
         center.setNotificationCategories([
@@ -379,17 +450,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if notification.request.content.categoryIdentifier == "PANGPANG_MEDITATION" {
-            Task { @MainActor [weak self] in self?.showMeditationReminder() }
+        guard notification.request.content.categoryIdentifier == "PANGPANG_MEDITATION" else {
+            completionHandler([.banner, .sound])
+            return
         }
-        completionHandler([.banner, .sound])
+        Task { @MainActor [weak self] in
+            guard let self, self.canPresentMeditationReminder else { completionHandler([]); return }
+            self.showMeditationReminder()
+            completionHandler([.banner, .sound])
+        }
     }
 
     private func configureStatusItem() {
         let item = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.length = NSStatusItem.variableLength
-        item.button?.image = makeMenuBarCatIcon()
-        item.button?.image?.isTemplate = true
+        item.button?.image = menuBarCatIcon
         item.button?.imagePosition = .imageLeading
         item.button?.title = menuBarActivity.isEmpty ? "" : " \(menuBarActivity)"
         item.button?.toolTip = "\(AppBrand.name) · \(menuBarActivity.isEmpty ? "专注" : menuBarActivity) · ⌃⌥P 打开／收起"
@@ -414,8 +489,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if pomodoro.phase == .focus {
             let end = menu.addItem(withTitle: "放弃本轮…", action: #selector(openFocusPage), keyEquivalent: "")
             end.target = self
-        } else if pomodoro.canEnd {
-            let end = menu.addItem(withTitle: pomodoro.isPaused ? "重置为准备状态" : "结束休息", action: #selector(endCurrent), keyEquivalent: "")
+        } else if pomodoro.isPausedFocus {
+            let end = menu.addItem(withTitle: "放弃本轮…", action: #selector(confirmPausedFocusAbandonment), keyEquivalent: "")
+            end.target = self
+        } else if pomodoro.isRestSession {
+            let end = menu.addItem(withTitle: "结束休息", action: #selector(endRest), keyEquivalent: "")
             end.target = self
         }
         menu.addItem(.separator())
@@ -459,42 +537,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func makeMenuBarCatIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.setStroke()
             NSColor.black.setFill()
             let head = NSBezierPath()
-            // Match the brand head: broad cheeks, a softly flattened chin,
-            // and ears whose inner slopes meet a low, rounded forehead.
-            head.move(to: NSPoint(x: 2.1, y: 10.4))
-            head.curve(to: NSPoint(x: 2.8, y: 16.65), controlPoint1: NSPoint(x: 1.7, y: 13.5), controlPoint2: NSPoint(x: 2.0, y: 16.8))
-            head.curve(to: NSPoint(x: 6.7, y: 13.8), controlPoint1: NSPoint(x: 3.6, y: 16.95), controlPoint2: NSPoint(x: 5.7, y: 14.8))
-            head.curve(to: NSPoint(x: 11.3, y: 13.8), controlPoint1: NSPoint(x: 8.1, y: 14.15), controlPoint2: NSPoint(x: 9.9, y: 14.15))
-            head.curve(to: NSPoint(x: 15.2, y: 16.65), controlPoint1: NSPoint(x: 12.3, y: 14.8), controlPoint2: NSPoint(x: 14.4, y: 16.95))
-            head.curve(to: NSPoint(x: 15.9, y: 10.4), controlPoint1: NSPoint(x: 16.0, y: 16.8), controlPoint2: NSPoint(x: 16.3, y: 13.5))
-            head.curve(to: NSPoint(x: 15.9, y: 4.6), controlPoint1: NSPoint(x: 17.4, y: 8.1), controlPoint2: NSPoint(x: 16.6, y: 5.7))
-            head.curve(to: NSPoint(x: 9, y: 1.7), controlPoint1: NSPoint(x: 14.8, y: 2.65), controlPoint2: NSPoint(x: 11.5, y: 1.7))
-            head.curve(to: NSPoint(x: 2.1, y: 4.6), controlPoint1: NSPoint(x: 6.5, y: 1.7), controlPoint2: NSPoint(x: 3.2, y: 2.65))
-            head.curve(to: NSPoint(x: 2.1, y: 10.4), controlPoint1: NSPoint(x: 1.4, y: 5.7), controlPoint2: NSPoint(x: 0.6, y: 8.1))
+            head.lineWidth = 1.45
+            head.lineCapStyle = .round
+            head.lineJoinStyle = .round
+
+            // Continuous outline. Rounded ears flow into the forehead and full cheeks.
+            head.move(to: NSPoint(x: 2.7, y: 10.4))
+            head.curve(to: NSPoint(x: 3.8, y: 16.1),
+                       controlPoint1: NSPoint(x: 1.7, y: 12.4), controlPoint2: NSPoint(x: 2.2, y: 16.9))
+            head.curve(to: NSPoint(x: 6.8, y: 13.9),
+                       controlPoint1: NSPoint(x: 4.6, y: 15.8), controlPoint2: NSPoint(x: 5.8, y: 14.6))
+            head.curve(to: NSPoint(x: 11.2, y: 13.9),
+                       controlPoint1: NSPoint(x: 8.2, y: 14.3), controlPoint2: NSPoint(x: 9.8, y: 14.3))
+            head.curve(to: NSPoint(x: 14.2, y: 16.1),
+                       controlPoint1: NSPoint(x: 12.2, y: 14.6), controlPoint2: NSPoint(x: 13.4, y: 15.8))
+            head.curve(to: NSPoint(x: 15.3, y: 10.4),
+                       controlPoint1: NSPoint(x: 15.8, y: 16.9), controlPoint2: NSPoint(x: 16.3, y: 12.4))
+            head.curve(to: NSPoint(x: 9, y: 2.0),
+                       controlPoint1: NSPoint(x: 18.4, y: 5.0), controlPoint2: NSPoint(x: 13.9, y: 2.0))
+            head.curve(to: NSPoint(x: 2.7, y: 10.4),
+                       controlPoint1: NSPoint(x: 4.1, y: 2.0), controlPoint2: NSPoint(x: -0.4, y: 5.0))
             head.close()
-            // Eye and nose cutouts stay legible in a template image at 18 points.
-            let leftEye = NSBezierPath()
-            leftEye.move(to: NSPoint(x: 4.0, y: 8.25))
-            leftEye.curve(to: NSPoint(x: 7.4, y: 6.7), controlPoint1: NSPoint(x: 5.6, y: 8.75), controlPoint2: NSPoint(x: 6.95, y: 8.0))
-            leftEye.curve(to: NSPoint(x: 4.0, y: 8.25), controlPoint1: NSPoint(x: 5.85, y: 6.0), controlPoint2: NSPoint(x: 4.45, y: 6.75))
-            leftEye.close()
-            head.append(leftEye)
-            let rightEye = NSBezierPath()
-            rightEye.move(to: NSPoint(x: 14.0, y: 8.25))
-            rightEye.curve(to: NSPoint(x: 10.6, y: 6.7), controlPoint1: NSPoint(x: 12.4, y: 8.75), controlPoint2: NSPoint(x: 11.05, y: 8.0))
-            rightEye.curve(to: NSPoint(x: 14.0, y: 8.25), controlPoint1: NSPoint(x: 12.15, y: 6.0), controlPoint2: NSPoint(x: 13.55, y: 6.75))
-            rightEye.close()
-            head.append(rightEye)
-            let nose = NSBezierPath()
-            nose.move(to: NSPoint(x: 8, y: 5.7))
-            nose.line(to: NSPoint(x: 10, y: 5.7))
-            nose.line(to: NSPoint(x: 9, y: 4.4))
-            nose.close()
-            head.append(nose)
-            head.windingRule = .evenOdd
-            head.fill()
+            head.stroke()
+
+            for x in [CGFloat(5.35), 10.95] {
+                NSBezierPath(ovalIn: NSRect(x: x, y: 7.2, width: 1.7, height: 1.9)).fill()
+            }
+            NSBezierPath(roundedRect: NSRect(x: 8.1, y: 5.25, width: 1.8, height: 1.2),
+                         xRadius: 0.6, yRadius: 0.6).fill()
             return true
         }
         image.isTemplate = true
@@ -544,6 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isPetToggleScheduled = false
+            self.petQuickWindow?.orderOut(nil)
             if self.toolboxWindow?.isVisible == true || self.focusWindow?.isVisible == true {
                 self.toolboxWindow?.orderOut(nil)
                 self.focusWindow?.orderOut(nil)
@@ -558,31 +632,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc private func togglePause() { pomodoro.togglePause() }
-    @objc private func endCurrent() { pomodoro.endCurrentSession() }
+    @objc private func endRest() {
+        if pomodoro.isRestSession { pomodoro.resetToReady() }
+    }
+
+    @objc private func confirmPausedFocusAbandonment() {
+        guard pomodoro.isPausedFocus else { return }
+        showFocusPage()
+        pomodoro.requestPausedFocusAbandonment(in: toolboxWindow)
+    }
     @objc private func toggleAppBlocker() { appBlocker.toggleEnabled() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func startFocus() {
-        bubbleWindow?.orderOut(nil)
+        petQuickWindow?.orderOut(nil)
         pomodoro.startFocus()
         showToolbox(initialTool: .home)
         if floatingEntryEnabled { showPet() }
     }
 
     private func startMeditation() {
-        bubbleWindow?.orderOut(nil)
-        wellbeing.startMeditation()
+        petQuickWindow?.orderOut(nil)
+        guard wellbeing.startMeditation() else {
+            showFocusPage()
+            showBubble(BubbleMessage(text: "正在专注", actionTitle: "继续专注", action: .dismiss,
+                detail: "本轮结束后，再开始呼吸放松。", symbol: "leaf.fill", kind: .meditationBlocked))
+            return
+        }
         showToolbox(initialTool: .meditation)
     }
 
+    private var canPresentMeditationReminder: Bool {
+        wellbeing.canStartMeditation && !pomodoro.isFocusSession && !wellbeing.isMeditating
+    }
+
     private func showMeditationReminder() {
+        guard canPresentMeditationReminder else { return }
         let now = Date()
         if let lastMeditationReminderShownAt,
            now.timeIntervalSince(lastMeditationReminderShownAt) < 30 {
             return
         }
         lastMeditationReminderShownAt = now
-        showBubble(BubbleMessage(text: "留一分钟，回来呼吸", actionTitle: "开始冥想", action: .startMeditation, detail: "和 \(AppBrand.name) 一起，慢慢吸气、呼气。", symbol: "leaf.fill"))
+        showBubble(BubbleMessage(text: "留一点时间，回来呼吸", actionTitle: "开始冥想", action: .startMeditation,
+            detail: "和 \(AppBrand.name) 一起，慢慢吸气、呼气。", symbol: "leaf.fill",
+            kind: .meditationReminder, expiresAt: now.addingTimeInterval(30)))
     }
 
     @objc private func showPet() {
@@ -601,9 +695,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if initialTool == .pomodoro { showToolbox(initialTool: .home); return }
         let sourceFocusFrame = focusWindow?.isVisible == true ? focusWindow?.frame : nil
         focusWindow?.orderOut(nil)
-        // The toolbox is a detail view; don't leave an actionable reminder on top of it.
-        bubbleWindow?.orderOut(nil)
-        let tool: ToolboxTool = pomodoro.phase == .focus || pomodoro.phase == .completed ? .home : (initialTool ?? lastTool)
+        petQuickWindow?.orderOut(nil)
+        let tool: ToolboxTool = if let initialTool,
+           initialTool == .mood || (initialTool == .meditation && wellbeing.canStartMeditation) {
+            initialTool
+        } else if pomodoro.phase == .focus || pomodoro.phase == .completed {
+            .home
+        } else {
+            initialTool ?? lastTool
+        }
         lastTool = tool
         lastSurface = .toolbox(tool)
         if tool == .home || tool == .mood || tool == .meditation || tool == .appBlocker {
@@ -627,7 +727,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     onBack: { [weak self] in self?.showToolbox(initialTool: .home) },
                     onHistory: { [weak self] in self?.showStatistics() }), in: panel)
             } else if tool == .meditation {
-                panel.title = "\(AppBrand.name) · 1 分钟冥想"
+                panel.title = "\(AppBrand.name) · 呼吸放松"
                 install(MeditationPage(wellbeing: wellbeing,
                     onBack: { [weak self] in self?.showToolbox(initialTool: .home) },
                     onHistory: { [weak self] in self?.showStatistics() }), in: panel)
@@ -717,29 +817,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func showBubble(_ bubble: BubbleMessage) {
-        bubbleDismissal?.cancel()
-        // A reminder may replace a legacy flyout, never a regular focus window.
-        if (bubble.action == .startNextFocus || bubble.action == .startMeditation),
-           toolboxWindow?.styleMask.contains(.titled) != true {
-            toolboxWindow?.orderOut(nil)
-        }
-        let content = BubbleView(message: bubble, onAction: { [weak self] in
-            if bubble.action == .startNextFocus { self?.startFocus() }
-            if bubble.action == .startMeditation { self?.startMeditation() }
-            if bubble.action == .viewFocusResult { self?.showFocusPage() }
-            self?.bubbleWindow?.orderOut(nil)
-        }, onDismiss: { [weak self] in self?.bubbleWindow?.orderOut(nil) })
+        bubbles.append(bubble)
+        presentCurrentBubble()
+    }
+
+    private func presentCurrentBubble() {
+        let previousID = bubbles.current?.id
+        bubbles.discardUnavailable(canStartMeditation: canPresentMeditationReminder, at: .now)
+        if bubbles.current?.id != previousID { clearBubblePresentation() }
+        guard bubbleDismissal == nil, let entry = bubbles.current else { return }
+        let message = entry.message
         let panel = bubbleWindow ?? makePanel(size: BubbleView.panelSize, nonactivating: true)
         panel.becomesKeyOnlyIfNeeded = true
         panel.title = "\(AppBrand.name) · 提示"
-        panel.setContentSize(BubbleView.panelSize)
-        install(content, in: panel)
+        install(QueuedBubbleView(queue: bubbles) { [weak self] id, performAction in
+            self?.finishBubble(id: id, performAction: performAction)
+        }, in: panel)
+        if (message.action == .startNextFocus || message.action == .startMeditation),
+           toolboxWindow?.styleMask.contains(.titled) != true {
+            toolboxWindow?.orderOut(nil)
+        }
         place(panel, above: petWindow, preferredWidth: BubbleView.panelSize.width)
         panel.orderFrontRegardless()
-        bubbleWindow = panel
-        let dismissal = DispatchWorkItem { [weak panel] in panel?.orderOut(nil) }
+        let dismissal = DispatchWorkItem { [weak self] in self?.finishBubble(id: entry.id, performAction: false) }
         bubbleDismissal = dismissal
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: dismissal)
+        bubbleWindow = panel
+    }
+
+    private func finishBubble(id: UUID, performAction: Bool) {
+        guard let message = bubbles.current?.message, bubbles.removeCurrent(id: id) else { return }
+        clearBubblePresentation()
+        if performAction, message.isAvailable(canStartMeditation: canPresentMeditationReminder, at: .now) {
+            switch message.action {
+            case .dismiss: break
+            case .startNextFocus: startFocus()
+            case .startMeditation: startMeditation()
+            case .viewFocusResult: showFocusPage()
+            }
+        }
+        presentCurrentBubble()
+    }
+
+    private func clearBubblePresentation() {
+        bubbleDismissal?.cancel()
+        bubbleDismissal = nil
+        bubbleWindow?.orderOut(nil)
     }
 
     @objc private func openFocusPage() { showFocusPage() }
@@ -792,6 +915,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let toolboxWindow, toolboxWindow.isVisible, !toolboxWindow.styleMask.contains(.resizable) {
             place(toolboxWindow, above: petWindow, preferredWidth: toolboxWindow.frame.width)
         }
+        if let petQuickWindow, petQuickWindow.isVisible {
+            place(petQuickWindow, above: petWindow, preferredWidth: PetQuickPanel.panelSize.width)
+        }
         if let bubbleWindow, bubbleWindow.isVisible {
             place(bubbleWindow, above: petWindow, preferredWidth: bubbleWindow.frame.width)
         }
@@ -839,6 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func install<Content: View>(_ content: Content, in panel: NSPanel) {
         let lightContent = content.environment(\.colorScheme, .light).environmentObject(wellbeing)
+            .environment(\.notificationFocus, notificationFocus)
         let host = ClearHostingView(rootView: lightContent)
         panel.contentView = host
         panel.appearance = NSAppearance(named: .aqua)
@@ -855,7 +982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             for time in times {
                 let content = UNMutableNotificationContent()
                 content.title = AppBrand.name
-                content.body = "一分钟，回来呼吸一下？"
+                content.body = "留一点时间，回来呼吸一下？"
                 content.sound = .default
                 content.categoryIdentifier = "PANGPANG_MEDITATION"
                 let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: time.hour, minute: time.minute), repeats: true)
