@@ -15,13 +15,16 @@ struct StatisticsDates: Equatable {
 struct StatisticsDateFilter {
     private(set) var period: StatisticsPeriod = .today
     private(set) var applied = StatisticsDates()
-    var draft = StatisticsDates()
+    var editor = StatisticsCalendarDraft(dates: StatisticsDates())
 
-    mutating func openEditor() { draft = applied }
-    mutating func cancelEditing() { draft = applied }
+    mutating func openEditor(now: Date = .now, calendar: Calendar = .current) {
+        editor = StatisticsCalendarDraft(dates: applied, now: now, calendar: calendar)
+    }
+
+    mutating func cancelEditing() { openEditor() }
 
     mutating func applyDraft() {
-        applied = draft
+        applied = editor.dates
         period = .custom
     }
 
@@ -43,6 +46,180 @@ struct StatisticsDateFilter {
             lastDay = calendar.startOfDay(for: max(applied.start, applied.end))
         }
         return DateInterval(start: start, end: calendar.date(byAdding: .day, value: 1, to: lastDay)!)
+    }
+}
+
+enum StatisticsCalendarPreset: String, CaseIterable, Identifiable {
+    case thisWeek = "本周", lastWeek = "上周", thisMonth = "本月", lastMonth = "上月"
+    var id: Self { self }
+
+    func days(today: Date, calendar: Calendar) -> StatisticsDates {
+        let unit: Calendar.Component = self == .thisWeek || self == .lastWeek ? .weekOfYear : .month
+        let offset = self == .lastWeek || self == .lastMonth ? -1 : 0
+        let reference = calendar.date(byAdding: unit, value: offset, to: today)!
+        let interval = calendar.dateInterval(of: unit, for: reference)!
+        let lastDay = calendar.date(byAdding: .day, value: -1, to: interval.end)!
+        return StatisticsDates(start: interval.start, end: min(lastDay, today))
+    }
+}
+
+struct StatisticsCalendarDraft {
+    let today: Date
+    let calendar: Calendar
+    private(set) var dates: StatisticsDates
+    private(set) var month: Date
+    private(set) var anchor: Date?
+    private(set) var preset: StatisticsCalendarPreset?
+
+    init(dates: StatisticsDates, now: Date = .now, calendar: Calendar = .current) {
+        var calendar = calendar
+        calendar.firstWeekday = 2
+        self.calendar = calendar
+        let today = calendar.startOfDay(for: now)
+        self.today = today
+        let start = min(calendar.startOfDay(for: dates.start), today)
+        let end = min(calendar.startOfDay(for: dates.end), today)
+        self.dates = StatisticsDates(start: min(start, end), end: max(start, end))
+        month = calendar.dateInterval(of: .month, for: max(start, end))!.start
+    }
+
+    var canAdvance: Bool { month < calendar.dateInterval(of: .month, for: today)!.start }
+
+    mutating func moveMonth(_ offset: Int) {
+        guard offset < 0 || canAdvance else { return }
+        month = calendar.date(byAdding: .month, value: offset, to: month)!
+    }
+
+    mutating func selectDay(_ date: Date) {
+        let day = calendar.startOfDay(for: date)
+        guard day <= today else { return }
+        preset = nil
+        if let anchor {
+            dates = StatisticsDates(start: min(anchor, day), end: max(anchor, day))
+            self.anchor = nil
+        } else {
+            dates = StatisticsDates(start: day, end: day)
+            anchor = day
+        }
+    }
+
+    mutating func selectPreset(_ preset: StatisticsCalendarPreset) {
+        dates = preset.days(today: today, calendar: calendar)
+        month = calendar.dateInterval(of: .month, for: dates.end)!.start
+        anchor = nil
+        self.preset = preset
+    }
+
+    var monthGrid: [Date?] {
+        let firstColumn = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
+        let days = calendar.range(of: .day, in: .month, for: month)!.count
+        return Array(repeating: nil, count: firstColumn) + (0..<days).map {
+            calendar.date(byAdding: .day, value: $0, to: month).map { calendar.startOfDay(for: $0) }
+        }
+    }
+
+    var monthTitle: String {
+        "\(calendar.component(.year, from: month))年\(calendar.component(.month, from: month))月"
+    }
+
+    var rangeTitle: String {
+        func dayLabel(_ date: Date) -> String {
+            let day = calendar.dateComponents([.year, .month, .day], from: date)
+            let year = calendar.isDate(dates.start, equalTo: dates.end, toGranularity: .year) ? "" : "\(day.year!)/"
+            return "\(year)\(day.month!)/\(day.day!)"
+        }
+
+        let count = calendar.dateComponents([.day], from: dates.start, to: dates.end).day! + 1
+        return "\(dayLabel(dates.start)) – \(dayLabel(dates.end)) · 共 \(count) 天"
+    }
+}
+
+struct StatisticsCalendarEditor: View {
+    @Binding var draft: StatisticsCalendarDraft
+    let onCancel: () -> Void
+    let onApply: () -> Void
+
+    private let pine = StationeryTheme.Scene.focus.accent
+    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+
+    var body: some View {
+        VStack(spacing: 13) {
+            HStack(spacing: 7) {
+                ForEach(StatisticsCalendarPreset.allCases) { preset in
+                    Button { draft.selectPreset(preset) } label: {
+                        Text(preset.rawValue).font(.system(size: 12, weight: .medium))
+                            .frame(maxWidth: .infinity).frame(height: 27)
+                    }.buttonStyle(StationeryButtonStyle(fill: draft.preset == preset ? pine : StationeryTheme.card,
+                                                       ink: draft.preset == preset ? .white : StationeryTheme.ink,
+                                                       radius: 12))
+                        .accessibilityAddTraits(draft.preset == preset ? .isSelected : [])
+                }
+            }
+            HStack {
+                monthButton(offset: -1, title: "上个月")
+                Spacer()
+                Text(draft.monthTitle).font(.system(size: 16, weight: .semibold))
+                Spacer()
+                monthButton(offset: 1, title: "下个月").disabled(!draft.canAdvance)
+                    .opacity(draft.canAdvance ? 1 : 0.35)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 3) {
+                ForEach(weekdays, id: \.self) { weekday in
+                    Text(weekday).font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(StationeryTheme.secondary).frame(height: 21)
+                        .accessibilityLabel("星期\(weekday)")
+                }
+                let grid = draft.monthGrid
+                ForEach(grid.indices, id: \.self) { index in
+                    if let date = grid[index] { dayButton(date) }
+                    else { Color.clear.frame(height: 32).accessibilityHidden(true) }
+                }
+            }
+            Divider()
+            Text(draft.rangeTitle).font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("statistics.draftRange")
+            HStack {
+                Spacer()
+                Button("取消", action: onCancel).buttonStyle(SettingsActionStyle()).keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("statistics.cancelDates")
+                Button("应用", action: onApply).buttonStyle(SettingsActionStyle(primary: true))
+                    .accessibilityIdentifier("statistics.applyDates")
+            }
+        }.padding(16).frame(width: 334)
+            .background { StationeryPaper(scene: .idle).clipShape(RoundedRectangle(cornerRadius: StationeryTheme.mediumRadius)) }
+            .modifier(StationeryFrame(fill: .clear))
+            .padding(4)
+    }
+
+    private func monthButton(offset: Int, title: String) -> some View {
+        Button { draft.moveMonth(offset) } label: {
+            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 11, weight: .semibold)).frame(width: 27, height: 26)
+        }.buttonStyle(StationeryButtonStyle()).accessibilityLabel(title)
+    }
+
+    private func dayButton(_ date: Date) -> some View {
+        let day = draft.calendar.component(.day, from: date)
+        let endpoint = date == draft.dates.start || date == draft.dates.end
+        let selected = (draft.dates.start...draft.dates.end).contains(date)
+        let future = date > draft.today
+        return Button { draft.selectDay(date) } label: {
+            Text("\(day)").font(.system(size: 13, weight: endpoint ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(endpoint ? .white : future ? StationeryTheme.secondary.opacity(0.42) : StationeryTheme.ink)
+                .frame(maxWidth: .infinity).frame(height: 32)
+                .background {
+                    if endpoint { RoundedRectangle(cornerRadius: 7).fill(pine) }
+                    else if selected { Rectangle().fill(pine.opacity(0.14)) }
+                }
+                .overlay(alignment: .bottom) {
+                    if date == draft.today {
+                        Circle().fill(StationeryTheme.stamp).frame(width: 4, height: 4).padding(.bottom, 2)
+                    }
+                }.contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(future)
+            .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -147,26 +324,38 @@ struct StatisticsView: View {
             Spacer(minLength: 4)
             HStack(spacing: 6) {
                 ForEach(StatisticsPeriod.allCases) { value in
-                    Button {
-                        if value == .custom { beginDateEditing() }
-                        else { showsDates = false; dateFilter.selectPreset(value) }
-                    } label: {
-                        Text(value.rawValue).font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity).frame(height: 28)
-                    }.buttonStyle(StationeryButtonStyle(fill: period == value ? pine : StationeryTheme.card,
-                                                       ink: period == value ? .white : StationeryTheme.ink))
-                        .accessibilityAddTraits(period == value ? .isSelected : [])
-                        .accessibilityIdentifier("statistics.period.\(value.id)")
+                    if value == .custom {
+                        periodButton(value)
+                            .popover(isPresented: $showsDates, arrowEdge: .bottom) {
+                                StatisticsCalendarEditor(draft: $dateFilter.editor, onCancel: { showsDates = false }) {
+                                    dateFilter.applyDraft()
+                                    expandedRecord = nil
+                                    showsDates = false
+                                }
+                            }
+                    } else {
+                        periodButton(value)
+                    }
                 }
-            }.frame(width: 260)
+            }.frame(width: 286)
                 .accessibilityElement(children: .contain).accessibilityLabel("时间范围")
-            Button {
-                if showsDates { showsDates = false } else { beginDateEditing() }
-            } label: { Image(systemName: "calendar").font(.system(size: 14)).frame(width: 30, height: 28) }
-                .buttonStyle(StationeryButtonStyle()).accessibilityLabel("选择日期范围")
-                .accessibilityIdentifier("statistics.calendar")
-                .popover(isPresented: $showsDates, arrowEdge: .bottom) { dateEditor }
         }.frame(height: 31)
+    }
+
+    private func periodButton(_ value: StatisticsPeriod) -> some View {
+        Button {
+            if value == .custom { beginDateEditing() }
+            else { showsDates = false; dateFilter.selectPreset(value) }
+        } label: {
+            HStack(spacing: 4) {
+                if value == .custom { Image(systemName: "calendar").accessibilityHidden(true) }
+                Text(value.rawValue).fixedSize()
+            }.font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity).frame(height: 28)
+        }.buttonStyle(StationeryButtonStyle(fill: period == value ? pine : StationeryTheme.card,
+                                           ink: period == value ? .white : StationeryTheme.ink))
+            .accessibilityAddTraits(period == value ? .isSelected : [])
+            .accessibilityIdentifier("statistics.period.\(value.id)")
     }
 
     private var focusMinutes: String { focusSeconds > 0 && focusSeconds < 60 ? "<1" : "\(Int(focusSeconds / 60))" }
@@ -317,30 +506,6 @@ struct StatisticsView: View {
         showsDates = true
     }
 
-    private var dateEditor: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("选择日期范围").font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Button { showsDates = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
-                    .buttonStyle(StationeryButtonStyle()).accessibilityLabel("关闭日期选择")
-            }
-            DatePicker("开始", selection: $dateFilter.draft.start, in: ...dateFilter.draft.end, displayedComponents: .date)
-                .accessibilityIdentifier("statistics.draftStart")
-            DatePicker("结束", selection: $dateFilter.draft.end, in: dateFilter.draft.start..., displayedComponents: .date)
-                .accessibilityIdentifier("statistics.draftEnd")
-            HStack {
-                Button("取消") { showsDates = false }.buttonStyle(SettingsActionStyle()).keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("statistics.cancelDates")
-                Spacer()
-                Button("应用") {
-                    dateFilter.applyDraft()
-                    expandedRecord = nil
-                    showsDates = false
-                }.buttonStyle(SettingsActionStyle(primary: true)).accessibilityIdentifier("statistics.applyDates")
-            }
-        }.padding(18).frame(width: 290).background { StationeryPaper(scene: .idle) }
-    }
     private var range: DateInterval { dateFilter.range() }
     private func contains(_ date: Date) -> Bool { date >= range.start && date < range.end }
     private var focusRecords: [FocusRecord] { pomodoro.records.filter { contains($0.endedAt) } }

@@ -99,7 +99,6 @@ struct PetQuickPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                StationeryCat(name: "avatar").frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(AppBrand.wordmark).font(.system(size: 14, weight: .semibold))
                     Text(store.phaseTitle).font(.system(size: 11)).foregroundStyle(StationeryTheme.secondary)

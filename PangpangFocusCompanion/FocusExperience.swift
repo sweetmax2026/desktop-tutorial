@@ -30,13 +30,29 @@ struct CompactFocusCard: View {
     @ObservedObject var store: PomodoroStore
     let onOpen: () -> Void
     let onHide: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func illustration(for phase: PomodoroPhase) -> StationeryTheme.Scene {
+        switch phase {
+        case .focus: return .focus
+        case .paused, .readyForFocus, .idle: return .idle
+        case .shortBreak, .longBreak: return .rest
+        case .completed: return .done
+        }
+    }
 
     var body: some View {
         let scene = StationeryTheme.Scene(phase: store.phase, isRestSession: store.isRestSession)
+        let illustration = Self.illustration(for: store.phase)
         HStack(spacing: 10) {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
-                    StationeryCat(name: "avatar").frame(width: 48, height: 48)
+                    ZStack {
+                        StationeryCat(name: illustration.rawValue)
+                            .id(illustration)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    }.frame(width: 66, height: 66)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: illustration)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(store.phaseTitle).font(.system(size: 11, weight: .medium))
                             .foregroundStyle(StationeryTheme.secondary).lineLimit(1)

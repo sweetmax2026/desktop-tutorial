@@ -22,21 +22,20 @@ enum PangpangDesktopPetApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private let defaults: UserDefaults
     private let pomodoro: PomodoroStore
     private let wellbeing: WellbeingStore
     private let appBlocker: AppBlockerStore
-    private let notificationFocus: NotificationFocusAutomation
     private let registersGlobalShortcut: Bool
 
     init(defaults: UserDefaults = .standard, registersGlobalShortcut: Bool = true, monitorsApplications: Bool = true) {
+        self.defaults = defaults
         pomodoro = PomodoroStore(defaults: defaults)
         wellbeing = WellbeingStore(defaults: defaults)
         appBlocker = AppBlockerStore(defaults: defaults, monitorsApplications: monitorsApplications)
-        notificationFocus = NotificationFocusAutomation(defaults: defaults,
-            allowsExecution: monitorsApplications,
-            scheme: Bundle.main.object(forInfoDictionaryKey: "PangFocusCallbackScheme") as? String ?? "pang-focus")
         self.registersGlobalShortcut = registersGlobalShortcut
         super.init()
+        presentedSessionID = pomodoro.activeSessionID
         wellbeing.bindFocus(pomodoro)
     }
     private var petWindow: NSPanel?
@@ -48,7 +47,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var statisticsReturnsToFocus = false
     private var miniWindow: NSPanel?
     private var miniMoveObserver: NSObjectProtocol?
-    private var miniTemporarilyHidden = false
     private var miniVisibilityOverride: Bool?
     private var presentedSessionID: UUID?
     private var statusItem: NSStatusItem?
@@ -78,19 +76,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         pomodoro.onStateChange = { [weak self] in
             guard let self else { return }
             self.appBlocker.setFocusActive(self.pomodoro.phase == .focus)
-            self.notificationFocus.setFocusActive(self.pomodoro.isFocusSession)
             self.presentCurrentBubble()
-            self.configureStatusItem()
             self.updatePetPresentation()
             if self.presentedSessionID != self.pomodoro.activeSessionID, self.pomodoro.activeSessionID != nil {
                 self.presentedSessionID = self.pomodoro.activeSessionID
-                self.miniTemporarilyHidden = false
                 self.miniVisibilityOverride = nil
             }
             self.updateMiniCard()
+            self.configureStatusItem()
         }
-        pomodoro.onPresentationChange = { [weak self] in
-            self?.miniTemporarilyHidden = false
+        pomodoro.onMiniCardSettingChange = { [weak self] in
             self?.miniVisibilityOverride = nil
             self?.updateMiniCard()
             self?.configureStatusItem()
@@ -99,10 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Its action opens the existing result; it never starts a break itself.
         pomodoro.onFloatingEntryChange = { [weak self] in
             guard let self else { return }
-            if self.floatingEntryEnabled { self.showPet() } else {
-                self.petWindow?.orderOut(nil)
-                self.petQuickWindow?.orderOut(nil)
-            }
+            self.updateFloatingEntryVisibility()
             self.configureStatusItem()
             self.repositionAttachedPanels()
         }
@@ -128,24 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         wellbeing.refreshMeditationReminders()
         pomodoro.refreshForCurrentTime()
         appBlocker.setFocusActive(pomodoro.phase == .focus)
-        notificationFocus.setFocusActive(pomodoro.isFocusSession)
         updatePetPresentation()
         updateMiniCard()
+        configureStatusItem()
         // A regular Dock app must present its content on initial launch, too.
         // Reopen callbacks only cover later Dock activations.
         showLastSurface()
-    }
-
-    func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls { notificationFocus.handle(url) }
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard notificationFocus.needsCleanup || notificationFocus.isBusy else { return .terminateNow }
-        notificationFocus.prepareToQuit {
-            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
-        }
-        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -285,7 +265,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // The custom AppKit overlay owns movement and click handling.
         window.isMovableByWindowBackground = false
         restorePetPosition(window)
-        if floatingEntryEnabled { window.orderFrontRegardless() }
         petWindow = window
         moveObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification,
@@ -300,6 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func togglePetQuickPanel() {
+        guard petWindow?.isVisible == true, miniWindow?.isVisible != true else { return }
         if petQuickWindow?.isVisible == true { petQuickWindow?.orderOut(nil); return }
         let size = PetQuickPanel.panelSize
         let panel = petQuickWindow ?? makePanel(size: size, nonactivating: true)
@@ -499,9 +479,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(.separator())
         let focus = menu.addItem(withTitle: "打开专注页面", action: #selector(openFocusPage), keyEquivalent: "")
         focus.target = self
-        let mini = menu.addItem(withTitle: "自动显示悬浮计时卡", action: #selector(toggleMiniCardSetting), keyEquivalent: "")
+        let mini = menu.addItem(withTitle: "专注悬浮计时卡", action: #selector(toggleMiniCardSetting), keyEquivalent: "")
         mini.target = self
         mini.state = pomodoro.showsMiniCard ? .on : .off
+        mini.toolTip = "专注与休息时置顶显示倒计时，并暂隐桌面 Pang 快捷入口。"
         if pomodoro.hasActiveSession || pomodoro.phase == .readyForFocus || pomodoro.phase == .completed {
             let temporary = menu.addItem(withTitle: miniWindow?.isVisible == true ? "本轮收起计时卡" : "本轮显示计时卡", action: #selector(toggleTemporaryMiniCard), keyEquivalent: "")
             temporary.target = self
@@ -514,9 +495,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
         blocker.target = self
         menu.addItem(.separator())
-        let floating = menu.addItem(withTitle: "显示悬浮圆形入口", action: #selector(toggleFloatingEntry), keyEquivalent: "")
+        let floating = menu.addItem(withTitle: "桌面 Pang 快捷入口", action: #selector(toggleFloatingEntry), keyEquivalent: "")
         floating.target = self
         floating.state = floatingEntryEnabled ? .on : .off
+        floating.toolTip = "常驻桌面的快捷猫猫，左键打开主窗，右键打开快捷盘。"
         let quit = menu.addItem(withTitle: "退出 \(AppBrand.name)", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         item.menu = menu
@@ -648,7 +630,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         petQuickWindow?.orderOut(nil)
         pomodoro.startFocus()
         showToolbox(initialTool: .home)
-        if floatingEntryEnabled { showPet() }
     }
 
     private func startMeditation() {
@@ -679,16 +660,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             kind: .meditationReminder, expiresAt: now.addingTimeInterval(30)))
     }
 
-    @objc private func showPet() {
-        petWindow?.orderFrontRegardless()
+    private func updateFloatingEntryVisibility() {
+        guard floatingEntryEnabled, miniWindow?.isVisible != true else {
+            hideFloatingEntryPanels()
+            return
+        }
+        guard let petWindow, !petWindow.isVisible else { return }
         constrainAndSavePetPosition()
+        petWindow.orderFrontRegardless()
+    }
+
+    private func hideFloatingEntryPanels() {
+        petQuickWindow?.orderOut(nil)
+        petWindow?.orderOut(nil)
     }
 
     @objc private func hidePet() {
         pomodoro.showsFloatingEntry = false
-        petWindow?.orderOut(nil)
-        configureStatusItem()
-        repositionAttachedPanels()
     }
 
     private func showToolbox(initialTool: ToolboxTool? = nil) {
@@ -868,8 +856,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @objc private func openFocusPage() { showFocusPage() }
     @objc private func toggleMiniCardSetting() { pomodoro.showsMiniCard.toggle() }
     @objc private func toggleTemporaryMiniCard() {
-        miniTemporarilyHidden = miniWindow?.isVisible == true
-        miniVisibilityOverride = !miniTemporarilyHidden
+        setTemporaryMiniCardVisibility(miniWindow?.isVisible != true)
+    }
+
+    private func setTemporaryMiniCardVisibility(_ visible: Bool) {
+        miniVisibilityOverride = visible
         updateMiniCard()
         configureStatusItem()
     }
@@ -880,31 +871,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func updateMiniCard() {
         guard pomodoro.hasActiveSession || pomodoro.phase == .readyForFocus || pomodoro.phase == .completed,
-              (miniVisibilityOverride ?? pomodoro.showsMiniCard) && !miniTemporarilyHidden else {
+              miniVisibilityOverride ?? pomodoro.showsMiniCard else {
             miniWindow?.orderOut(nil)
+            updateFloatingEntryVisibility()
             return
         }
-        let panel = miniWindow ?? makePanel(size: NSSize(width: 264, height: 92))
-        panel.title = "\(AppBrand.name) · 悬浮计时卡"
+
+        hideFloatingEntryPanels()
+        if let miniWindow {
+            if !miniWindow.isVisible { miniWindow.orderFrontRegardless() }
+            return
+        }
+
+        let panel = makePanel(size: NSSize(width: 264, height: 92))
+        panel.title = "\(AppBrand.name) · 专注悬浮计时卡"
         panel.isMovableByWindowBackground = true
         install(CompactFocusCard(store: pomodoro,
             onOpen: { [weak self] in self?.showFocusPage() },
-            onHide: { [weak self] in
-                self?.miniTemporarilyHidden = true
-                self?.miniWindow?.orderOut(nil)
-                self?.configureStatusItem()
-            }), in: panel)
-        if miniWindow == nil {
-            if let saved = UserDefaults.standard.string(forKey: "pangpang.focus.mini.origin") {
-                panel.setFrameOrigin(NSPointFromString(saved))
-            } else if let screen = NSScreen.main {
-                panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 270, y: screen.visibleFrame.maxY - 116))
-            }
-            constrain(panel)
-            miniMoveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak panel] _ in
-                Task { @MainActor [weak panel] in
-                    if let panel { UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: "pangpang.focus.mini.origin") }
-                }
+            onHide: { [weak self] in self?.setTemporaryMiniCardVisibility(false) }), in: panel)
+        if let saved = defaults.string(forKey: "pangpang.focus.mini.origin") {
+            panel.setFrameOrigin(NSPointFromString(saved))
+        } else if let screen = NSScreen.main {
+            panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 270, y: screen.visibleFrame.maxY - 116))
+        }
+        constrain(panel)
+        miniMoveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
+            Task { @MainActor [weak self, weak panel] in
+                if let panel { self?.defaults.set(NSStringFromPoint(panel.frame.origin), forKey: "pangpang.focus.mini.origin") }
             }
         }
         miniWindow = panel
@@ -965,7 +958,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func install<Content: View>(_ content: Content, in panel: NSPanel) {
         let lightContent = content.environment(\.colorScheme, .light).environmentObject(wellbeing)
-            .environment(\.notificationFocus, notificationFocus)
         let host = ClearHostingView(rootView: lightContent)
         panel.contentView = host
         panel.appearance = NSAppearance(named: .aqua)
@@ -1024,7 +1016,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func restorePetPosition(_ window: NSWindow) {
-        if let saved = UserDefaults.standard.string(forKey: "pangpang.pet.origin") {
+        if let saved = defaults.string(forKey: "pangpang.pet.origin") {
             window.setFrameOrigin(NSPointFromString(saved))
         } else if let screen = NSScreen.main {
             window.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 92, y: screen.visibleFrame.minY + 88))
@@ -1035,7 +1027,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func constrainAndSavePetPosition() {
         guard let petWindow else { return }
         constrain(petWindow)
-        UserDefaults.standard.set(NSStringFromPoint(petWindow.frame.origin), forKey: "pangpang.pet.origin")
+        defaults.set(NSStringFromPoint(petWindow.frame.origin), forKey: "pangpang.pet.origin")
     }
 
     private func constrain(_ window: NSWindow) {

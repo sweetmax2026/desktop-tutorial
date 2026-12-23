@@ -19,11 +19,11 @@ staging_app="${staging_dir}/Pang 大师.app"
 contents_dir="${staging_app}/Contents"
 mkdir -p "${contents_dir}/MacOS" "${contents_dir}/Resources"
 
-"${compiler}" -parse-as-library -O -module-cache-path "${project_dir}/build/ModuleCache" -sdk "${sdk}" -target "$(uname -m)-apple-macos13.0" -framework AppKit -framework SwiftUI -framework UserNotifications -framework Carbon -o "${contents_dir}/MacOS/PangpangDesktopPet" "${project_dir}"/*.swift
+sources=("${project_dir}"/*.swift)
+sources=("${(@)sources:#*/NotificationFocusAutomation.swift}")
+"${compiler}" -parse-as-library -O -module-cache-path "${project_dir}/build/ModuleCache" -sdk "${sdk}" -target "$(uname -m)-apple-macos13.0" -framework AppKit -framework SwiftUI -framework UserNotifications -framework Carbon -o "${contents_dir}/MacOS/PangpangDesktopPet" "${sources[@]}"
 cp "${project_dir}/Info.plist" "${contents_dir}/Info.plist"
 if $sandbox_build; then
-  /usr/libexec/PlistBuddy -c 'Set :PangFocusCallbackScheme pang-focus-sandbox' "${contents_dir}/Info.plist"
-  /usr/libexec/PlistBuddy -c 'Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 pang-focus-sandbox' "${contents_dir}/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.tiantian.pangpang.sandbox-preview' "${contents_dir}/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName Pang Sandbox Preview' "${contents_dir}/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :CFBundleName Pang Sandbox Preview' "${contents_dir}/Info.plist"
@@ -40,10 +40,10 @@ cp "${project_dir}/Resources/focus-quiet-backdrop-v1.png" "${contents_dir}/Resou
 cp "${project_dir}/Resources/focus-window-scene-v1.png" "${contents_dir}/Resources/"
 cp "${project_dir}/Resources/statistics-window-sidebar-v1.png" "${contents_dir}/Resources/"
 cp "${project_dir}"/Resources/focus-icon-*-v1.png "${contents_dir}/Resources/"
+cp "${project_dir}/LICENSE" "${contents_dir}/Resources/"
 cp "${project_dir}/Resources/ThirdParty-Phosphor-LICENSE.txt" "${contents_dir}/Resources/"
 cp "${project_dir}/Resources/PrivacyInfo.xcprivacy" "${contents_dir}/Resources/"
 cp "${project_dir}/Resources/PrivacyPolicy.txt" "${contents_dir}/Resources/"
-cp -R "${project_dir}/Resources/NotificationFocus" "${contents_dir}/Resources/"
 cp -R "${project_dir}/Resources/StationeryCats" "${contents_dir}/Resources/"
 cp -R "${project_dir}/Resources/StationeryMoods" "${contents_dir}/Resources/"
 cp "${project_dir}"/Resources/mood-*.png "${contents_dir}/Resources/"

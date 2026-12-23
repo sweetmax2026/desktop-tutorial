@@ -19,8 +19,12 @@ import Foundation
         }
         assert(AppBrand.name == "Pang 大师")
         assert(!store.showsFloatingEntry && store.showsMiniCard)
-        store.showsFloatingEntry = true; store.showsMiniCard = false
-        assert(fresh().showsFloatingEntry && !fresh().showsMiniCard)
+        var miniCardSettingChanges = 0
+        store.onMiniCardSettingChange = { miniCardSettingChanges += 1 }
+        store.showsFloatingEntry = true
+        store.showsMiniCard = false
+        store.showsMiniCard = false
+        assert(miniCardSettingChanges == 1 && fresh().showsFloatingEntry && !fresh().showsMiniCard)
         store.draftCategory = "阅读"; store.draftTask = "测试任务"
         store.startFocus()
         let deadline = store.endDate
@@ -33,6 +37,8 @@ import Foundation
         assert(store.remainingText() == "23:20")
         store.updateSettings(FocusSettings(focusMinutes: 10, shortBreakMinutes: 2, longBreakMinutes: 3, longBreakInterval: 2))
         assert(store.endDate == deadline, "Editing settings must preserve active deadline")
+        assert(miniCardSettingChanges == 1, "Timing settings must preserve this round’s mini timer override")
+        print("PASS: mini timer setting notification fires only when the switch changes")
         clock = clock.addingTimeInterval(1400)
         store.refreshForCurrentTime()
         assert(store.records.count == 1 && store.records[0].seconds == 1500)

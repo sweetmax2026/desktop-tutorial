@@ -103,20 +103,6 @@ import SwiftUI
             try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(
                 blocked ? "meditation-blocked.png" : "meditation-available.png"))
         }
-        let automation = NotificationFocusAutomation(defaults: defaults, allowsExecution: false)
-        for page in 0..<4 {
-            let setupView = NSHostingView(rootView: NotificationFocusSetupView(
-                automation: automation, onClose: {}, page: page).environment(\.colorScheme, .light))
-            setupView.sizingOptions = []
-            setupView.frame = NSRect(x: 0, y: 0, width: 500, height: 430)
-            window.setContentSize(NSSize(width: 500, height: 430))
-            window.contentView = setupView
-            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-            setupView.layoutSubtreeIfNeeded()
-            let bitmap = setupView.bitmapImageRepForCachingDisplay(in: setupView.bounds)!
-            setupView.cacheDisplay(in: setupView.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("notification-setup-\(page).png"))
-        }
         window.orderOut(nil)
         print("Rendered disposable native views at 800x600.")
     }

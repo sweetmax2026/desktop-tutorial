@@ -23,7 +23,6 @@ struct SettingsActionStyle: ButtonStyle {
 
 private struct SettingsGuardContents: View {
     @ObservedObject var store: AppBlockerStore
-    @Environment(\.notificationFocus) private var notificationFocus
     private var status: String {
         if !store.isEnabled { return "守护未开启" }
         if store.blockedApplications.isEmpty { return "已开启，等待添加 App" }
@@ -45,11 +44,9 @@ private struct SettingsGuardContents: View {
             }
             Label(status, systemImage: "circle.fill")
                 .font(.system(size: 12)).foregroundStyle(store.isEnabled ? StationeryTheme.Scene.focus.accent : StationeryTheme.secondary)
-                .padding(.top, 22)
-            if let notificationFocus {
-                NotificationFocusSettings(automation: notificationFocus).padding(.top, 18)
-            }
-            Divider().padding(.top, 28).padding(.bottom, 20)
+                .padding(.top, 16)
+            NotificationFocusSettings().padding(.top, 18)
+            Divider().padding(.top, 18).padding(.bottom, 14)
             HStack {
                 Text("管控 App").font(.system(size: 15, weight: .semibold))
                 Text("\(store.blockedApplications.count) 个 App").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
@@ -64,7 +61,7 @@ private struct SettingsGuardContents: View {
                             Image(systemName: "app.badge.checkmark").font(.system(size: 26)).foregroundStyle(StationeryTheme.Scene.focus.accent)
                             Text("还没有添加 App").font(.system(size: 14, weight: .medium))
                             Text("添加容易分心的 App，专注时会暂时隐藏。").font(.system(size: 12)).foregroundStyle(StationeryTheme.secondary)
-                        }.frame(maxWidth: .infinity).padding(.top, 36)
+                        }.frame(maxWidth: .infinity).padding(.top, 16)
                     } else {
                         ForEach(store.blockedApplications) { application in
                             HStack(spacing: 14) {
@@ -185,8 +182,8 @@ struct FocusSettingsView: View {
                     visibilityRow("自动开始下一轮", detail: "休息结束后，沿用当前任务开始专注。", value: $draft.autoStartFocus, id: "settings.autoStartFocus")
                     Divider().padding(.top, 12).padding(.bottom, 18)
                     Text("显示设置").font(.system(size: 16, weight: .semibold)).padding(.bottom, 2)
-                    visibilityRow("圆形悬浮入口", detail: "桌面猫头像入口。", value: $floatingEntry, id: "settings.floatingEntry")
-                    visibilityRow("悬浮计时卡", detail: "专注与休息时显示剩余时间。", value: $miniCard, id: "settings.miniCard")
+                    visibilityRow("桌面 Pang 快捷入口", detail: "常驻桌面的快捷猫猫，左键打开主窗，右键打开快捷盘。", value: $floatingEntry, id: "settings.floatingEntry")
+                    visibilityRow("专注悬浮计时卡", detail: "专注与休息时置顶显示倒计时，并暂隐桌面 Pang 快捷入口。", value: $miniCard, id: "settings.miniCard")
                 }.padding(.trailing, 8)
             }
             Spacer(minLength: 14)
@@ -198,8 +195,8 @@ struct FocusSettingsView: View {
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(StationeryTheme.Scene.focus.accent).fixedSize()
                 Button("保存") {
                     store.updateSettings(draft)
-                    store.showsMiniCard = miniCard
-                    store.showsFloatingEntry = floatingEntry
+                    if store.showsMiniCard != miniCard { store.showsMiniCard = miniCard }
+                    if store.showsFloatingEntry != floatingEntry { store.showsFloatingEntry = floatingEntry }
                     onClose()
                 }.buttonStyle(SettingsActionStyle(primary: true)).accessibilityIdentifier("settings.save")
             }

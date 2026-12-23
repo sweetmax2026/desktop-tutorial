@@ -145,8 +145,9 @@ final class PomodoroStore: ObservableObject {
     private var focusesSinceLongBreak = 0
     @Published var showsMiniCard: Bool {
         didSet {
+            guard showsMiniCard != oldValue else { return }
             defaults.set(showsMiniCard, forKey: "pangpang.focus.miniCard")
-            onPresentationChange?()
+            onMiniCardSettingChange?()
         }
     }
     @Published var showsFloatingEntry: Bool {
@@ -159,7 +160,7 @@ final class PomodoroStore: ObservableObject {
     private var startedAt: Date?
     private let defaults: UserDefaults
     private let now: () -> Date
-    var onPresentationChange: (() -> Void)?
+    var onMiniCardSettingChange: (() -> Void)?
     var onFocusFinished: ((FocusRecord) -> Void)?
 
     var onBubble: ((BubbleMessage) -> Void)? {
@@ -356,7 +357,6 @@ final class PomodoroStore: ObservableObject {
         rememberAutomaticCycle()
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
         // The active phase keeps its deadline and original duration, including when paused.
-        onPresentationChange?()
         onStateChange?()
     }
     var statusText: String {

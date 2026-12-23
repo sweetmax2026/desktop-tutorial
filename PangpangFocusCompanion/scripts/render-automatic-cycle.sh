@@ -12,7 +12,6 @@ sources=("${(@)sources:#*/PangpangDesktopPet.swift}")
   -framework AppKit -framework SwiftUI "${sources[@]}" "${project_dir}/tests/AutomaticCycleRender.swift" \
   -o "${contents}/MacOS/Render"
 cp "${project_dir}"/Resources/*.png "${contents}/Resources/"
-cp -R "${project_dir}/Resources/NotificationFocus" "${contents}/Resources/"
 cp -R "${project_dir}/Resources/StationeryCats" "${contents}/Resources/"
 if [[ -d "${project_dir}/Resources/StationeryMoods" ]]; then
   cp -R "${project_dir}/Resources/StationeryMoods" "${contents}/Resources/"
